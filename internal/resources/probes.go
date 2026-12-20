@@ -17,6 +17,8 @@ limitations under the License.
 package resources
 
 import (
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/openshift/ocp-kea-dhcp/internal/health"
@@ -66,6 +68,15 @@ func configureProbes(c *corev1.Container, component string, managedHA bool) {
 			PeriodSeconds:    period,
 			SuccessThreshold: 1,
 			FailureThreshold: failures,
+		}
+	}
+	// ISC 3.2.1 installs the DHCP binaries as kea:kea (0754). With
+	// DAC_OVERRIDE dropped, UID 0 needs the image's kea group to exec them.
+	if c.SecurityContext != nil && c.SecurityContext.RunAsGroup == nil && (component == ComponentDhcp4 || component == ComponentDhcp6) {
+		ref, _, _ := strings.Cut(c.Image, "@")
+		if ref == "docker.cloudsmith.io/isc/docker/kea-"+component+":3.2.1" {
+			gid := int64(101)
+			c.SecurityContext.RunAsGroup = &gid
 		}
 	}
 	auth := health.Kea32OrLater(c.Image)
