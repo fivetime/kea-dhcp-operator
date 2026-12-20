@@ -79,6 +79,10 @@ func (r *KeaDhcp6ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
+	if !server.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
 	logger.Info("reconciling KeaDhcp6Server", "name", server.Name)
 
 	// Preserve legacy peer URLs on existing single-replica upgrades.
