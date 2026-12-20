@@ -31,6 +31,47 @@ The test uses temporary databases and isolated bridges, not Kubernetes or
 production credentials. Startup and readiness do not prove lease replication,
 client renewal or failover.
 
+## Optional native management socket
+
+Update the CRDs in config/crd/bases before applying this spec fragment.
+Use a dedicated same-namespace TLS Secret containing tls.crt, tls.key and
+ca.crt. The CA must only issue certificates for trusted administrators.
+Kea requires a client certificate; this is not a read-only API.
+
+```yaml
+control-socket:
+  socket-type: https
+  socket-address: 127.0.0.1
+  socket-port: 9443
+  tlsSecretName: kea-management
+```
+
+No HTTPS Service is created. Do not share the mount with HA TLS. Use a
+versioned Secret name for rotation and verify rollout before retiring the
+previous certificate. Stork exporter tests use the built-in status socket,
+not this additional listener.
+
+## Extended lab checks
+
+For the relay test, install Scapy 2.6.1 into a dedicated directory and
+set KEA_SCAPY_PATH to its absolute path alongside the variables above.
+The test mounts it read-only into python:3.12-alpine (override via
+KEA_RELAY_IMAGE). Use a rootful Podman host with IPv6 and /24 IPv4 lab
+networks. This test kills the two primary lab containers, requests
+leases from the standbys, checks PostgreSQL and restarts the lab database.
+It uses fixed MACs, accelerated HA timers, max-unacked-clients=0 and
+explicit reconnect settings for the experiment only. Database recovery
+is checked after all four clients reconnect, not during the outage.
+It is not a network partition, PostgreSQL promotion or Kubernetes test.
+
+For a separate loopback mTLS and Stork exporter smoke test with OpenSSL 3,
+nsenter, curl and Podman:
+
+```sh
+KEA_MANAGEMENT_CHECK=1 KEA_TEST_VERSION=3.2.1 \
+go test ./internal/controller -run '^TestManagementLab$' -count=1
+```
+
 ## Legacy deployments
 
 `KeaControlAgent` (and `KeaServer.spec.controlAgent`) is **deprecated**. ISC

@@ -78,6 +78,18 @@ func TestPeerPostgres(t *testing.T) {
 	v4.Spec.LeaseDatabase = db
 	v4.Spec.InterfacesConfig.Interfaces = []string{"eth0"}
 	ha := s.Spec.HighAvailability
+	if lab != nil && lab.relay != "" {
+		delay, timeout, zero, tries := int32(1000), int32(3000), int32(0), int32(30)
+		ha.HeartbeatDelay = &delay
+		ha.MaxResponseDelay = &timeout
+		ha.MaxUnackedClients = &zero
+		db.MaxReconnectTries = &tries
+		db.ReconnectWaitTime = &delay
+		db.OnFail = "stop-retry-exit"
+		v4.Spec.InterfacesConfig.DHCPSocketType = "udp"
+		v4.Spec.Subnet4 = []api.Subnet4{{ID: 1, Subnet: lab.prefix + "0/24", Pools: []api.Pool4{{Pool: lab.prefix + "100 - " + lab.prefix + "150"}}}}
+		s.Spec.Subnet6[0].Pools = []api.Pool6{{Pool: "2001:db8:1::100 - 2001:db8:1::150"}}
+	}
 	off := false
 	ha.SyncLeases = &off
 	if _, _, err := planDhcp6HA(r, s); err == nil {
@@ -171,6 +183,9 @@ func TestPeerPostgres(t *testing.T) {
 						}
 					}
 				})
+			}
+			if lab != nil && lab.relay != "" && !group.Failed() {
+				lab.exercise(group, mode)
 			}
 		})
 	}

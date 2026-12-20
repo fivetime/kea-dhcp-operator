@@ -420,9 +420,9 @@ type HookLibrary struct {
 
 // ControlSocket defines the Kea daemon control socket configuration.
 type ControlSocket struct {
-	// Socket type: "unix" for UNIX domain socket, "http" for HTTP.
+	// Socket type: unix, http or https. The legacy Control Agent only accepts unix.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=unix;http
+	// +kubebuilder:validation:Enum=unix;http;https
 	SocketType string `json:"socket-type"`
 
 	// UNIX socket file path (for unix type).
@@ -439,6 +439,10 @@ type ControlSocket struct {
 	// high-availability.http-listener-port. HA peers don't use this socket.
 	// +optional
 	SocketAddress string `json:"socket-address,omitempty"`
+
+	// Namespace-local Secret with ca.crt, tls.crt and tls.key for mutual HTTPS.
+	// +optional
+	TLSSecretName string `json:"tlsSecretName,omitempty"`
 }
 
 // ========== Loggers ==========

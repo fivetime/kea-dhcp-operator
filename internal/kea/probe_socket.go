@@ -42,6 +42,15 @@ const (
 // recognize a running configuration that differs from the current one by
 // nothing but the probe socket; it is never written.
 func renderControlSockets(cfg map[string]interface{}, user *keav1alpha1.ControlSocket, probePort int32, omitProbe bool, image string) error {
+	if user != nil {
+		if user.SocketType == "https" {
+			if user.TLSSecretName == "" || user.SocketPort == nil || *user.SocketPort < 1 || *user.SocketPort > 65535 {
+				return fmt.Errorf("HTTPS requires tlsSecretName and a valid explicit socket-port")
+			}
+		} else if user.TLSSecretName != "" {
+			return fmt.Errorf("control socket tlsSecretName requires https")
+		}
+	}
 	if omitProbe {
 		if cs := renderControlSocket(user); cs != nil {
 			cfg["control-socket"] = cs

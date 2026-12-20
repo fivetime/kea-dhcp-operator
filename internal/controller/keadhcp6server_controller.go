@@ -275,6 +275,8 @@ func (r *KeaDhcp6ServerReconciler) resolveDhcp6PodParams(server *keav1alpha1.Kea
 	}
 	if server.Spec.HighAvailability != nil && server.Spec.HighAvailability.TLS != nil {
 		pp.tlsSecretName = server.Spec.HighAvailability.TLS.SecretRef.Name
+	} else if cs := server.Spec.ControlSocket; cs != nil && cs.SocketType == "https" {
+		pp.tlsSecretName = cs.TLSSecretName
 	}
 	return pp
 }
