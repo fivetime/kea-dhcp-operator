@@ -39,6 +39,7 @@ import (
 
 // KeaDhcp6ServerReconciler reconciles a KeaDhcp6Server object.
 type KeaDhcp6ServerReconciler struct {
+	DisableSecretWatch bool
 	client.Client
 	Scheme      *runtime.Scheme
 	IsOpenShift bool
@@ -390,7 +391,7 @@ func (r *KeaDhcp6ServerReconciler) updateDhcp6Status(ctx context.Context, server
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *KeaDhcp6ServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&keav1alpha1.KeaDhcp6Server{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&appsv1.StatefulSet{}).
@@ -399,12 +400,14 @@ func (r *KeaDhcp6ServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&monitoringv1.PodMonitor{}).
 		Watches(&keav1alpha1.KeaStorkServer{}, handler.EnqueueRequestsFromMapFunc(
-			enqueueStorkDependents(listStorkEnabledDhcp6, mgr.GetClient()))).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(anyOf(
+			enqueueStorkDependents(listStorkEnabledDhcp6, mgr.GetClient())))
+	if !r.DisableSecretWatch {
+		b = b.Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(anyOf(
 			enqueueOnStorkTokenSecret(listStorkEnabledDhcp6, mgr.GetClient()),
 			enqueueReferencingCRs(mgr.GetClient(), listDhcp6SecretRefs),
-			enqueueControllingCR("KeaDhcp6Server")))).
-		Complete(r)
+			enqueueControllingCR("KeaDhcp6Server"))))
+	}
+	return b.Complete(r)
 }
 
 // dhcp6CredentialEnv builds the SecretKeyRef env vars for every database that
