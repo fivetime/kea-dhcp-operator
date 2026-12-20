@@ -1,5 +1,38 @@
 # Kea Control Agent: deprecation and migration
 
+## Kea 3.2 compatibility preview
+
+Use explicit versioned image tags (for example
+`docker.cloudsmith.io/isc/docker/kea-dhcp6:3.2.1`). The operator cannot infer
+versions from a digest alone or a floating tag. Defaults are unchanged.
+For 3.2+ omit `spec.controlAgent` and the optional HTTP control socket.
+The operator rejects a legacy agent in a 3.2 bundle before updating children;
+this does not remove existing workloads. A separately deployed agent cannot
+be correlated with daemon resources by image tag alone.
+
+The built-in status socket uses HTTP Basic authentication on loopback for
+3.2. The container generates a private user:password file at startup in
+`/var/run/kea/probe.auth`. The status commands use BusyBox nc, base64 and
+head. Treat containers sharing the run volume as trusted administrators.
+This does not secure HA peer traffic or provide an external HTTPS API.
+Do not expose the probe port. Stork registration and credential reload
+after a restart require separate verification.
+
+Run the opt-in dual-stack lab from the repository root with Podman and a
+local ISC Kea clone containing release tags:
+
+```sh
+KEA_CONFIG_CHECK=1 KEA_TEST_VERSION=3.2.1 KEA_PG_SOURCE=/path/to/kea \
+go test ./internal/controller -run '^(TestPeerPostgres|TestManagedDhcp6Pair)$' -count=1
+```
+
+Repeat with 3.0.5. Set KEA_PG_IMAGE to select a PostgreSQL 18 mirror.
+The test uses temporary databases and isolated bridges, not Kubernetes or
+production credentials. Startup and readiness do not prove lease replication,
+client renewal or failover.
+
+## Legacy deployments
+
 `KeaControlAgent` (and `KeaServer.spec.controlAgent`) is **deprecated**. ISC
 deprecated the Kea Control Agent (`kea-ctrl-agent`) in Kea 3.0 and removed it
 in Kea 3.2. Since Kea 3.0, each daemon (`kea-dhcp4`, `kea-dhcp6`,

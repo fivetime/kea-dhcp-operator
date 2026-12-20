@@ -384,6 +384,9 @@ func dhcp6SecretNames(s *keav1alpha1.KeaDhcp6Server) []string {
 
 func databaseSecretNames(db *keav1alpha1.DatabaseConfig, ha *keav1alpha1.HAConfig, replicas *int32, hosts *keav1alpha1.DatabaseConfig, others []keav1alpha1.DatabaseConfig) []string {
 	dbs := peerLeaseDBs(db, ha, replicas)
+	if len(dbs) == 2 && dbs[0].CredentialsSecretRef.Name == dbs[1].CredentialsSecretRef.Name {
+		dbs = dbs[:1]
+	}
 	if dbs == nil {
 		dbs = append(dbs, db)
 	}

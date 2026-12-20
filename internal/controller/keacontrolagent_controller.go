@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	keav1alpha1 "github.com/openshift/ocp-kea-dhcp/api/v1alpha1"
+	"github.com/openshift/ocp-kea-dhcp/internal/health"
 	"github.com/openshift/ocp-kea-dhcp/internal/kea"
 	"github.com/openshift/ocp-kea-dhcp/internal/resources"
 )
@@ -316,6 +317,8 @@ func (r *KeaControlAgentReconciler) stopIfCannotRun(ctx context.Context, agent *
 	return true, r.Status().Update(ctx, agent)
 }
 
+const agentRemovedMessage = "Kea 3.2 and later have no Control Agent; remove controlAgent and configure the daemon control-socket instead"
+
 // ctrlAgentSpecProblem returns a ConfigurationValid reason and message when
 // the spec cannot run: no image (ISC publishes none, so there is no default),
 // or a control socket that is not UNIX (the Control Agent reaches daemons
@@ -324,6 +327,9 @@ func ctrlAgentSpecProblem(spec *keav1alpha1.KeaControlAgentSpec) (reason, messag
 	if spec.Container.Image == "" {
 		return reasonImageRequired, "spec.container.image is required: ISC publishes no Kea Control Agent image, " +
 			"so the operator has no default; set an image you maintain or migrate (see docs/control-agent.md)"
+	}
+	if health.Kea32OrLater(spec.Container.Image) {
+		return reasonControlAgentDeprecated, agentRemovedMessage
 	}
 	if s := spec.ControlSockets; s != nil {
 		for i, cs := range []*keav1alpha1.ControlSocket{s.Dhcp4, s.Dhcp6, s.D2} {

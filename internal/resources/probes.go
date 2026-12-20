@@ -68,11 +68,14 @@ func configureProbes(c *corev1.Container, component string, managedHA bool) {
 			FailureThreshold: failures,
 		}
 	}
-	c.StartupProbe = exec(health.LivenessCommand(port), livenessTimeoutSeconds, startupPeriodSeconds, startupFailureThreshold)
-	c.LivenessProbe = exec(health.LivenessCommand(port), livenessTimeoutSeconds, livenessPeriodSeconds, livenessFailureThreshold)
-	cmd := health.ReadinessCommand(component)
-	if component == ComponentDhcp6 && managedHA {
-		cmd = health.DHCP6HAReadiness()
+	auth := health.Kea32OrLater(c.Image)
+	live := health.LivenessCommand(port)
+	if auth {
+		live = health.AuthLiveness(port)
+		c.Command = withShellPrefix(c.Command, health.InitAuth)
 	}
+	c.StartupProbe = exec(live, livenessTimeoutSeconds, startupPeriodSeconds, startupFailureThreshold)
+	c.LivenessProbe = exec(live, livenessTimeoutSeconds, livenessPeriodSeconds, livenessFailureThreshold)
+	cmd := health.ProbeReadiness(component, auth, managedHA)
 	c.ReadinessProbe = exec(cmd, readinessTimeoutSeconds, readinessPeriodSeconds, readinessFailureThreshold)
 }

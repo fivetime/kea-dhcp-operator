@@ -47,12 +47,10 @@ func postgresRenderer(base haConfigRenderer, db *keav1alpha1.DatabaseConfig, ha 
 		if (updates != nil && !*updates) || (sync != nil && !*sync) {
 			return nil, fmt.Errorf("independent PostgreSQL databases require lease updates and synchronization")
 		}
-		if !strings.Contains(db.CredentialsSecretRef.Name, "{peer}") {
-			return nil, fmt.Errorf("independent PostgreSQL databases require {peer} in credentialsSecretRef.name")
-		}
+
 	}
 	dbs := peerLeaseDBs(db, ha, replicas)
-	if dbs[0].CredentialsSecretRef.Name == dbs[1].CredentialsSecretRef.Name {
+	if strings.Contains(db.CredentialsSecretRef.Name, "{peer}") && dbs[0].CredentialsSecretRef.Name == dbs[1].CredentialsSecretRef.Name {
 		return nil, fmt.Errorf("expanded credential Secret names must be distinct")
 	}
 	for _, d := range dbs {
@@ -64,7 +62,7 @@ func postgresRenderer(base haConfigRenderer, db *keav1alpha1.DatabaseConfig, ha 
 }
 
 func peerLeaseDBs(db *keav1alpha1.DatabaseConfig, ha *keav1alpha1.HAConfig, replicas *int32) []*keav1alpha1.DatabaseConfig {
-	if db == nil || db.Type != keav1alpha1.DatabaseTypePostgreSQL || db.CredentialsSecretRef == nil || !strings.Contains(db.CredentialsSecretRef.Name, "{peer}") || ha == nil || len(ha.Peers) != 2 || replicas == nil || *replicas != 2 {
+	if db == nil || db.Type != keav1alpha1.DatabaseTypePostgreSQL || db.CredentialsSecretRef == nil || (!strings.Contains(db.Name, "{peer}") && !strings.Contains(db.CredentialsSecretRef.Name, "{peer}")) || ha == nil || len(ha.Peers) != 2 || replicas == nil || *replicas != 2 {
 		return nil
 	}
 	var out []*keav1alpha1.DatabaseConfig

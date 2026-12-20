@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"github.com/openshift/ocp-kea-dhcp/internal/health"
 	"os"
 	"os/exec"
 	"strings"
@@ -40,8 +41,29 @@ func TestDhcp6DeploymentIdentity(t *testing.T) {
 	check("")
 }
 
+func keaTestImage(family string) string {
+	tag := os.Getenv("KEA_TEST_VERSION")
+	if tag == "" {
+		tag = "3.0.5"
+	}
+	return "docker.cloudsmith.io/isc/docker/kea-dhcp" + family + ":" + tag
+}
+
+func testStatusCommand() string {
+	if health.Kea32OrLater(keaTestImage("6")) {
+		return health.AuthStatus(9206)[2] + "\n"
+	}
+	return `wget -qO- --header 'Content-Type: application/json' --post-data='{"command":"status-get"}' http://127.0.0.1:9206/`
+}
+func testAuth(family string) string {
+	if health.Kea32OrLater(keaTestImage(family)) {
+		return health.InitAuth
+	}
+	return ""
+}
 func TestManagedDhcp6Pair(t *testing.T) {
 	s := &api.KeaDhcp6Server{}
+	s.Spec.Container.Image = keaTestImage("6")
 	s.Name, s.Namespace, s.UID = "pair", testNamespaceDefault, "pair-uid"
 	n := int32(2)
 	s.Spec.Replicas = &n
@@ -102,13 +124,14 @@ func TestManagedDhcp6Pair(t *testing.T) {
 			dir := t.TempDir()
 			var previous string
 			for range 2 {
-				cmd := exec.Command("podman", "run", "--rm", "-i", "--network", network, "-v", dir+":/var/lib/kea:Z", "--entrypoint", "sh", "docker.cloudsmith.io/isc/docker/kea-dhcp6:3.0.2", "-ec", `
+				cmd := exec.Command("podman", "run", "--rm", "-i", "--network", network, "-v", dir+":/var/lib/kea:Z", "--entrypoint", "sh", keaTestImage("6"), "-ec", testAuth("6")+`
 cat >/tmp/config.json
 kea-dhcp6 -T /tmp/config.json
 kea-dhcp6 -c /tmp/config.json &
 pid=$!
 sleep 2
 kill -0 "$pid"
+(`+testStatusCommand()+`) | grep -Eq '"result"[[:space:]]*:[[:space:]]*0'
 test -s /var/lib/kea/kea-dhcp6-serverid
 kill "$pid"
 wait "$pid"

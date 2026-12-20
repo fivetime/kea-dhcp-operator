@@ -15,7 +15,8 @@ keep your existing peers and mode. The ClaimTemplate below is required
 for DHCPv6 DUIDs; omit leaseStorage with PostgreSQL for DHCPv4.
 
 **Independent databases:** leave send-lease-updates and sync-leases at
-their defaults or enable both. Use separate credentials. For s1 and s2:
+their defaults or enable both. Prefer separate credentials.
+A fixed Secret also works if its role can access both databases. For s1 and s2:
 
 ```yaml
 lease-database:
