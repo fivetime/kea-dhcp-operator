@@ -41,7 +41,16 @@ const (
 // control-socket and no probe socket. The controllers use it only to
 // recognize a running configuration that differs from the current one by
 // nothing but the probe socket; it is never written.
-func renderControlSockets(cfg map[string]interface{}, user *keav1alpha1.ControlSocket, probePort int32, omitProbe bool) error {
+func renderControlSockets(cfg map[string]interface{}, user *keav1alpha1.ControlSocket, probePort int32, omitProbe bool, image string) error {
+	if user != nil {
+		if user.SocketType == "https" {
+			if user.TLSSecretName == "" || user.SocketPort == nil || *user.SocketPort < 1 || *user.SocketPort > 65535 {
+				return fmt.Errorf("HTTPS requires tlsSecretName and a valid explicit socket-port")
+			}
+		} else if user.TLSSecretName != "" {
+			return fmt.Errorf("control socket tlsSecretName requires https")
+		}
+	}
 	if omitProbe {
 		if cs := renderControlSocket(user); cs != nil {
 			cfg["control-socket"] = cs
@@ -60,6 +69,12 @@ func renderControlSockets(cfg map[string]interface{}, user *keav1alpha1.ControlS
 		"socket-address": health.Address,
 		"socket-port":    probePort,
 	})
+	if health.Kea32OrLater(image) {
+		if user != nil && user.SocketType == "http" {
+			return fmt.Errorf("Kea 3.2 requires authenticated control sockets; omit the additional HTTP socket or use UNIX")
+		}
+		sockets[len(sockets)-1]["authentication"] = map[string]interface{}{"type": "basic", "realm": "kea", "clients": []map[string]string{{"password-file": health.AuthPath}}}
+	}
 	cfg["control-sockets"] = sockets
 	return nil
 }

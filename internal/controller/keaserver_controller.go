@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	keav1alpha1 "github.com/openshift/ocp-kea-dhcp/api/v1alpha1"
+	"github.com/openshift/ocp-kea-dhcp/internal/health"
 )
 
 // KeaServerReconciler reconciles a KeaServer object.
@@ -74,6 +75,19 @@ func (r *KeaServerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	logger.Info("reconciling KeaServer", "name", server.Name)
+
+	// Reject incompatible bundles before updating any of their children.
+	if incompatibleAgent(&server.Spec) {
+		if !markConfigInvalid(&server.Status.Conditions, reasonControlAgentDeprecated, agentRemovedMessage) {
+			return ctrl.Result{}, nil
+		}
+		server.Status.Phase = keav1alpha1.PhaseError
+		r.Recorder.Event(server, corev1.EventTypeWarning, reasonControlAgentDeprecated, agentRemovedMessage)
+		return ctrl.Result{}, r.Status().Update(ctx, server)
+	}
+	if prev := findCondition(server.Status.Conditions, keav1alpha1.ConditionTypeConfigValid); prev != nil && prev.Reason == reasonControlAgentDeprecated {
+		setCondition(&server.Status.Conditions, keav1alpha1.ConditionTypeConfigValid, "True", "AgentCompatible", "No incompatible Control Agent version detected")
+	}
 
 	// 2. Reconcile each component child CR.
 	// DHCPv4
@@ -164,6 +178,13 @@ func (r *KeaServerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	r.Recorder.Event(server, corev1.EventTypeNormal, "Reconciled", "Successfully reconciled KeaServer")
 
 	return ctrl.Result{}, nil
+}
+
+func incompatibleAgent(s *keav1alpha1.KeaServerSpec) bool {
+	return s.ControlAgent != nil && (health.Kea32OrLater(s.ControlAgent.Container.Image) ||
+		s.Dhcp4 != nil && health.Kea32OrLater(s.Dhcp4.Container.Image) ||
+		s.Dhcp6 != nil && health.Kea32OrLater(s.Dhcp6.Container.Image) ||
+		s.DhcpDdns != nil && health.Kea32OrLater(s.DhcpDdns.Container.Image))
 }
 
 // reconcileDhcp4 creates, updates, or deletes the KeaDhcp4Server child CR.

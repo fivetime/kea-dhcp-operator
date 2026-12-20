@@ -263,11 +263,16 @@ spec:
                             format: int32
                             type: integer
                           socket-type:
-                            description: 'Socket type: "unix" for UNIX domain socket,
-                              "http" for HTTP.'
+                            description: 'Socket type: unix, http or https. The legacy
+                              Control Agent only accepts unix.'
                             enum:
                             - unix
                             - http
+                            - https
+                            type: string
+                          tlsSecretName:
+                            description: Namespace-local Secret with ca.crt, tls.crt
+                              and tls.key for mutual HTTPS.
                             type: string
                         required:
                         - socket-type
@@ -290,11 +295,16 @@ spec:
                             format: int32
                             type: integer
                           socket-type:
-                            description: 'Socket type: "unix" for UNIX domain socket,
-                              "http" for HTTP.'
+                            description: 'Socket type: unix, http or https. The legacy
+                              Control Agent only accepts unix.'
                             enum:
                             - unix
                             - http
+                            - https
+                            type: string
+                          tlsSecretName:
+                            description: Namespace-local Secret with ca.crt, tls.crt
+                              and tls.key for mutual HTTPS.
                             type: string
                         required:
                         - socket-type
@@ -317,11 +327,16 @@ spec:
                             format: int32
                             type: integer
                           socket-type:
-                            description: 'Socket type: "unix" for UNIX domain socket,
-                              "http" for HTTP.'
+                            description: 'Socket type: unix, http or https. The legacy
+                              Control Agent only accepts unix.'
                             enum:
                             - unix
                             - http
+                            - https
+                            type: string
+                          tlsSecretName:
+                            description: Namespace-local Secret with ca.crt, tls.crt
+                              and tls.key for mutual HTTPS.
                             type: string
                         required:
                         - socket-type
@@ -1612,11 +1627,16 @@ spec:
                         format: int32
                         type: integer
                       socket-type:
-                        description: 'Socket type: "unix" for UNIX domain socket,
-                          "http" for HTTP.'
+                        description: 'Socket type: unix, http or https. The legacy
+                          Control Agent only accepts unix.'
                         enum:
                         - unix
                         - http
+                        - https
+                        type: string
+                      tlsSecretName:
+                        description: Namespace-local Secret with ca.crt, tls.crt and
+                          tls.key for mutual HTTPS.
                         type: string
                     required:
                     - socket-type
@@ -4929,11 +4949,16 @@ spec:
                         format: int32
                         type: integer
                       socket-type:
-                        description: 'Socket type: "unix" for UNIX domain socket,
-                          "http" for HTTP.'
+                        description: 'Socket type: unix, http or https. The legacy
+                          Control Agent only accepts unix.'
                         enum:
                         - unix
                         - http
+                        - https
+                        type: string
+                      tlsSecretName:
+                        description: Namespace-local Secret with ca.crt, tls.crt and
+                          tls.key for mutual HTTPS.
                         type: string
                     required:
                     - socket-type
@@ -8315,11 +8340,16 @@ spec:
                         format: int32
                         type: integer
                       socket-type:
-                        description: 'Socket type: "unix" for UNIX domain socket,
-                          "http" for HTTP.'
+                        description: 'Socket type: unix, http or https. The legacy
+                          Control Agent only accepts unix.'
                         enum:
                         - unix
                         - http
+                        - https
+                        type: string
+                      tlsSecretName:
+                        description: Namespace-local Secret with ca.crt, tls.crt and
+                          tls.key for mutual HTTPS.
                         type: string
                     required:
                     - socket-type

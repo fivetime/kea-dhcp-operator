@@ -46,6 +46,7 @@ func TestCtrlAgentThatCannotRunIsReported(t *testing.T) {
 		name, reason string
 		spec         keav1alpha1.KeaControlAgentSpec
 	}{
+		{"removed in 3.2", reasonControlAgentDeprecated, keav1alpha1.KeaControlAgentSpec{Container: keav1alpha1.ContainerConfig{Image: "mirror:5000/kea-ctrl-agent:3.2.1"}}},
 		{"no image", reasonImageRequired, keav1alpha1.KeaControlAgentSpec{}},
 		{"HTTP socket", reasonUnsupportedSocket, keav1alpha1.KeaControlAgentSpec{
 			Container: keav1alpha1.ContainerConfig{Image: testCtrlAgentImage},
@@ -104,5 +105,19 @@ func TestCtrlAgentThatCannotRunIsReported(t *testing.T) {
 				t.Errorf("no Warning event for %s", tc.reason)
 			}
 		})
+	}
+}
+
+func TestAgentBundleVersions(t *testing.T) {
+	spec := &keav1alpha1.KeaServerSpec{Dhcp6: &keav1alpha1.KeaDhcp6ServerSpec{}, ControlAgent: &keav1alpha1.KeaControlAgentSpec{}}
+	for tag, want := range map[string]bool{"3.0.5": false, "3.2.1": true, "v3.2.1@sha256:abc": true, "latest": false} {
+		spec.Dhcp6.Container.Image = "mirror:5000/kea-dhcp6:" + tag
+		if incompatibleAgent(spec) != want {
+			t.Errorf("wrong decision for %s", tag)
+		}
+	}
+	spec.ControlAgent = nil
+	if incompatibleAgent(spec) {
+		t.Fatal("blocked agentless deployment")
 	}
 }

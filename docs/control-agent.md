@@ -1,5 +1,79 @@
 # Kea Control Agent: deprecation and migration
 
+## Kea 3.2 compatibility preview
+
+Use explicit versioned image tags (for example
+`docker.cloudsmith.io/isc/docker/kea-dhcp6:3.2.1`). The operator cannot infer
+versions from a digest alone or a floating tag. Defaults are unchanged.
+For 3.2+ omit `spec.controlAgent` and the optional HTTP control socket.
+The operator rejects a legacy agent in a 3.2 bundle before updating children;
+this does not remove existing workloads. A separately deployed agent cannot
+be correlated with daemon resources by image tag alone.
+
+The built-in status socket uses HTTP Basic authentication on loopback for
+3.2. The container generates a private user:password file at startup in
+`/var/run/kea/probe.auth`. The status commands use BusyBox nc, base64 and
+head. Treat containers sharing the run volume as trusted administrators.
+This does not secure HA peer traffic or provide an external HTTPS API.
+Do not expose the probe port. Stork registration and credential reload
+after a restart require separate verification.
+
+Run the opt-in dual-stack lab from the repository root with Podman and a
+local ISC Kea clone containing release tags:
+
+```sh
+KEA_CONFIG_CHECK=1 KEA_TEST_VERSION=3.2.1 KEA_PG_SOURCE=/path/to/kea \
+go test ./internal/controller -run '^(TestPeerPostgres|TestManagedDhcp6Pair)$' -count=1
+```
+
+Repeat with 3.0.5. Set KEA_PG_IMAGE to select a PostgreSQL 18 mirror.
+The test uses temporary databases and isolated bridges, not Kubernetes or
+production credentials. Startup and readiness do not prove lease replication,
+client renewal or failover.
+
+## Optional native management socket
+
+Update the CRDs in config/crd/bases before applying this spec fragment.
+Use a dedicated same-namespace TLS Secret containing tls.crt, tls.key and
+ca.crt. The CA must only issue certificates for trusted administrators.
+Kea requires a client certificate; this is not a read-only API.
+
+```yaml
+control-socket:
+  socket-type: https
+  socket-address: 127.0.0.1
+  socket-port: 9443
+  tlsSecretName: kea-management
+```
+
+No HTTPS Service is created. Do not share the mount with HA TLS. Use a
+versioned Secret name for rotation and verify rollout before retiring the
+previous certificate. Stork exporter tests use the built-in status socket,
+not this additional listener.
+
+## Extended lab checks
+
+For the relay test, install Scapy 2.6.1 into a dedicated directory and
+set KEA_SCAPY_PATH to its absolute path alongside the variables above.
+The test mounts it read-only into python:3.12-alpine (override via
+KEA_RELAY_IMAGE). Use a rootful Podman host with IPv6 and /24 IPv4 lab
+networks. This test kills the two primary lab containers, requests
+leases from the standbys, checks PostgreSQL and restarts the lab database.
+It uses fixed MACs, accelerated HA timers, max-unacked-clients=0 and
+explicit reconnect settings for the experiment only. Database recovery
+is checked after all four clients reconnect, not during the outage.
+It is not a network partition, PostgreSQL promotion or Kubernetes test.
+
+For a separate loopback mTLS and Stork exporter smoke test with OpenSSL 3,
+nsenter, curl and Podman:
+
+```sh
+KEA_MANAGEMENT_CHECK=1 KEA_TEST_VERSION=3.2.1 \
+go test ./internal/controller -run '^TestManagementLab$' -count=1
+```
+
+## Legacy deployments
+
 `KeaControlAgent` (and `KeaServer.spec.controlAgent`) is **deprecated**. ISC
 deprecated the Kea Control Agent (`kea-ctrl-agent`) in Kea 3.0 and removed it
 in Kea 3.2. Since Kea 3.0, each daemon (`kea-dhcp4`, `kea-dhcp6`,

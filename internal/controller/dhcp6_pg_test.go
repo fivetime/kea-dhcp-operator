@@ -3,16 +3,39 @@ package controller
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
 	api "github.com/openshift/ocp-kea-dhcp/api/v1alpha1"
 	"github.com/openshift/ocp-kea-dhcp/internal/kea"
 	core "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"testing"
 )
 
 func TestPeerPostgres(t *testing.T) {
+	network := fmt.Sprintf("kea-pg-test-%d", os.Getpid())
+	if os.Getenv("KEA_CONFIG_CHECK") == "1" {
+		if out, err := exec.Command("podman", "network", "create", "--internal", "--ipv6", network).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		t.Cleanup(func() {
+			if err := exec.Command("podman", "network", "rm", network).Run(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	var lab *pgLab
+	if os.Getenv("KEA_PG_SOURCE") != "" {
+		if os.Getenv("KEA_CONFIG_CHECK") != "1" {
+			t.Fatal("KEA_PG_SOURCE requires KEA_CONFIG_CHECK=1")
+		}
+		lab = startLab(t, network)
+	}
 	s := &api.KeaDhcp6Server{}
 	n := int32(2)
+	s.Spec.Container.Image = keaTestImage("6")
 	s.Spec.Replicas = &n
 	s.Spec.InterfacesConfig.Interfaces = []string{"eth0"}
 	s.Spec.Subnet6 = []api.Subnet6{{ID: 1, Subnet: "2001:db8:1::/64", PDPools: []api.PDPool{{Prefix: "2001:db8:200::", PrefixLen: 48, DelegatedLen: 56}}}}
@@ -48,8 +71,122 @@ func TestPeerPostgres(t *testing.T) {
 			t.Fatalf("wrong peer configuration: %d", i)
 		}
 	}
+	v4 := &api.KeaDhcp4Server{}
+	v4.Spec.Container.Image = keaTestImage("4")
+	v4.Spec.Replicas = &n
+	v4.Spec.HighAvailability = s.Spec.HighAvailability
+	v4.Spec.LeaseDatabase = db
+	v4.Spec.InterfacesConfig.Interfaces = []string{"eth0"}
+	ha := s.Spec.HighAvailability
+	if lab != nil && lab.relay != "" {
+		delay, timeout, zero, tries := int32(1000), int32(3000), int32(0), int32(30)
+		ha.HeartbeatDelay = &delay
+		ha.MaxResponseDelay = &timeout
+		ha.MaxUnackedClients = &zero
+		db.MaxReconnectTries = &tries
+		db.ReconnectWaitTime = &delay
+		db.OnFail = "stop-retry-exit"
+		v4.Spec.InterfacesConfig.DHCPSocketType = "udp"
+		v4.Spec.Subnet4 = []api.Subnet4{{ID: 1, Subnet: lab.prefix + "0/24", Pools: []api.Pool4{{Pool: lab.prefix + "100 - " + lab.prefix + "150"}}}}
+		s.Spec.Subnet6[0].Pools = []api.Pool6{{Pool: "2001:db8:1::100 - 2001:db8:1::150"}}
+	}
+	off := false
+	ha.SyncLeases = &off
+	if _, _, err := planDhcp6HA(r, s); err == nil {
+		t.Fatal("disabled synchronization on independent databases")
+	}
+	ha.SyncLeases = nil
 	db.Name = "shared"
 	if _, _, err := planDhcp6HA(r, s); err == nil {
-		t.Fatal("accepted shared lease database")
+		t.Fatal("accepted shared lease database with default replication")
+	}
+	ha.SendLeaseUpdates = &off
+	if _, _, err := planDhcp6HA(r, s); err == nil {
+		t.Fatal("accepted partial replication settings")
+	}
+	for _, mode := range []string{"shared", "shared-per-peer-secret", "independent", "independent-common-secret"} {
+		ha.SyncLeases = &off
+		db.CredentialsSecretRef.Name = "db-s1"
+		if mode != "shared" && mode != "independent-common-secret" {
+			db.CredentialsSecretRef.Name = "db-{peer}"
+		}
+		if strings.HasPrefix(mode, "independent") {
+			db.Name = "lease_{peer}"
+			ha.SyncLeases = nil
+			ha.SendLeaseUpdates = nil
+		}
+		t.Run(mode, func(group *testing.T) {
+			for _, family := range []string{"4", "6"} {
+				group.Run("dhcp"+family, func(t *testing.T) {
+					var env []core.EnvVar
+					var names []string
+					var p *haConfigPlan
+					var err error
+					if family == "4" {
+						r4 := kea.NewDhcp4ConfigRenderer(&v4.Spec)
+						env = dhcp4CredentialEnv(v4, r4)
+						names = dhcp4SecretNames(v4)
+						p, _, _, err = renderDhcp4(r4, v4, n, true)
+					} else {
+						r6 := kea.NewDhcp6ConfigRenderer(&s.Spec)
+						env = dhcp6CredentialEnv(s, r6)
+						names = dhcp6SecretNames(s)
+						p, _, err = planDhcp6HA(r6, s)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					expected := "db-s1,db-s2"
+					if mode == "shared" || mode == "independent-common-secret" {
+						expected = "db-s1"
+					}
+					if strings.Join(names, ",") != expected {
+						t.Fatalf("wrong Secret watches %v", names)
+					}
+					values, err := resolveCredentialValues(t.Context(), c, "default", env)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for i, raw := range p.configs {
+						cfg, err := kea.SubstituteCredentials(raw, values)
+						if err != nil {
+							t.Fatal(err)
+						}
+						compact := strings.ReplaceAll(string(cfg), " ", "")
+						secret := i + 1
+						if mode == "shared" || mode == "independent-common-secret" {
+							secret = 1
+						}
+						name := "shared"
+						if strings.HasPrefix(mode, "independent") {
+							name = fmt.Sprintf("lease_s%d", i+1)
+						}
+						if !strings.Contains(compact, `"name":"`+name+`"`) || !strings.Contains(compact, fmt.Sprintf("fixture%d", secret)) || strings.Contains(compact, fmt.Sprintf("fixture%d", 3-secret)) {
+							t.Fatal("wrong database or credentials")
+						}
+						for _, flag := range []string{"send-lease-updates", "sync-leases"} {
+							if strings.Contains(compact, `"`+flag+`":false`) != (!strings.HasPrefix(mode, "independent")) {
+								t.Fatal(flag)
+							}
+						}
+						if os.Getenv("KEA_CONFIG_CHECK") == "1" {
+							if lab != nil {
+								lab.check(t, group, mode, family, i, cfg)
+								continue
+							}
+							binary := "kea-dhcp" + family
+							cmd := exec.Command("podman", "run", "--rm", "-i", "--network", network, "--cap-add", "NET_RAW", "--entrypoint", "sh", keaTestImage(family), "-ec", testAuth(family)+"cat >/tmp/config.json\n"+binary+" -t /tmp/config.json")
+							cmd.Stdin = bytes.NewReader(cfg)
+							if out, err := cmd.CombinedOutput(); err != nil {
+								t.Fatalf("%v: %s", err, out)
+							}
+						}
+					}
+				})
+			}
+			if lab != nil && lab.relay != "" && !group.Failed() {
+				lab.exercise(group, mode)
+			}
+		})
 	}
 }

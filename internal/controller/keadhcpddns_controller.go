@@ -181,7 +181,12 @@ func (r *KeaDhcpDdnsReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	reportCredentialRollout(&ddns.Status.Conditions, rollout)
 	podAnnotations = withCredentialsRevision(podAnnotations, rollout.stamp)
 
+	var tlsSecretName string
+	if cs := ddns.Spec.ControlSocket; cs != nil && cs.SocketType == "https" {
+		tlsSecretName = cs.TLSSecretName
+	}
 	dp := resources.DeploymentParams{
+		TLSSecretName:      tlsSecretName,
 		Namespace:          ddns.Namespace,
 		CRName:             ddns.Name,
 		Component:          component,
