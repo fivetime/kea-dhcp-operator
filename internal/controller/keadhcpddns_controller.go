@@ -38,6 +38,7 @@ import (
 
 // KeaDhcpDdnsReconciler reconciles a KeaDhcpDdns object.
 type KeaDhcpDdnsReconciler struct {
+	DisableSecretWatch bool
 	client.Client
 	Scheme      *runtime.Scheme
 	Recorder    record.EventRecorder
@@ -66,6 +67,10 @@ func (r *KeaDhcpDdnsReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+
+	if !ddns.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
 	}
 
 	logger.Info("reconciling KeaDhcpDdns", "name", ddns.Name)
@@ -177,7 +182,7 @@ func (r *KeaDhcpDdnsReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	podAnnotations = withCredentialsRevision(podAnnotations, rollout.stamp)
 
 	var tlsSecretName string
-	if cs := ddns.Spec.ControlSocket; cs != nil && cs.SocketType == keav1alpha1.SocketTypeHTTPS {
+	if cs := ddns.Spec.ControlSocket; cs != nil {
 		tlsSecretName = cs.TLSSecretName
 	}
 	dp := resources.DeploymentParams{
@@ -260,14 +265,16 @@ func (r *KeaDhcpDdnsReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *KeaDhcpDdnsReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&keav1alpha1.KeaDhcpDdns{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.Service{}).
-		Owns(&corev1.ServiceAccount{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(anyOf(
+		Owns(&corev1.ServiceAccount{})
+	if !r.DisableSecretWatch {
+		b = b.Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(anyOf(
 			enqueueReferencingCRs(mgr.GetClient(), listDdnsSecretRefs),
-			enqueueControllingCR("KeaDhcpDdns")))).
-		Complete(r)
+			enqueueControllingCR("KeaDhcpDdns"))))
+	}
+	return b.Complete(r)
 }

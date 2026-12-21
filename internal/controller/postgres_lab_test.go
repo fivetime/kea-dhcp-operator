@@ -34,7 +34,7 @@ func labRun(t *testing.T, input []byte, args ...string) string {
 func startLab(t *testing.T, network string) *pgLab {
 	tag := os.Getenv("KEA_TEST_VERSION")
 	if tag == "" {
-		tag = "3.0.5"
+		tag = defaultLabTag
 	}
 	schema, err := exec.Command("git", "-C", os.Getenv("KEA_PG_SOURCE"), "show", "Kea-"+tag+":src/share/database/scripts/pgsql/dhcpdb_create.pgsql").Output()
 	if err != nil {
@@ -156,7 +156,7 @@ func (l *pgLab) check(t, group *testing.T, mode, family string, i int, cfg []byt
 func keaTestImage(family string) string {
 	tag := os.Getenv("KEA_TEST_VERSION")
 	if tag == "" {
-		tag = "3.0.5"
+		tag = defaultLabTag
 	}
 	return "docker.cloudsmith.io/isc/docker/kea-dhcp" + family + ":" + tag
 }
@@ -281,3 +281,5 @@ func (l *pgLab) verify(t *testing.T, mode string, primary, standby map[string]st
 		}
 	}
 }
+
+const defaultLabTag = "3.0.5"
