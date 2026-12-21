@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/openshift/ocp-kea-dhcp/internal/health"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -372,6 +374,10 @@ ip_last=$((d + ordinal + 2)); `+
 		SecurityContext: securityContext,
 	}
 	withKeaProbes(&mainContainer, p.Component)
+	if p.Component == ComponentDhcp6 {
+		probe := mainContainer.ReadinessProbe.Exec
+		probe.Command = health.RequireDHCP6Socket(probe.Command)
+	}
 
 	containers := []corev1.Container{mainContainer}
 
@@ -411,6 +417,11 @@ ip_last=$((d + ordinal + 2)); `+
 		// but always set the HA pod anti-affinity.
 		haAntiAffinity.NodeAffinity = p.Affinity.NodeAffinity
 		haAntiAffinity.PodAffinity = p.Affinity.PodAffinity
+		if user := p.Affinity.PodAntiAffinity; user != nil {
+			anti := haAntiAffinity.PodAntiAffinity
+			anti.RequiredDuringSchedulingIgnoredDuringExecution = user.RequiredDuringSchedulingIgnoredDuringExecution
+			anti.PreferredDuringSchedulingIgnoredDuringExecution = append(anti.PreferredDuringSchedulingIgnoredDuringExecution, user.PreferredDuringSchedulingIgnoredDuringExecution...)
+		}
 	}
 	p.Affinity = haAntiAffinity
 

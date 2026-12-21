@@ -334,15 +334,20 @@ func (r *KeaDhcp4ServerReconciler) reconcileDhcp4HAWorkload(
 	configHash string,
 	storkAgent *resources.StorkSidecarParams,
 ) (int32, error) {
+	return r.reconcileHAWorkload(ctx, server, component, pp, replicas, configHash, storkAgent,
+		server.Spec.HighAvailability, server.Spec.ControlSocket, server.Spec.Container, nadInterface(server), nadSubnet(server))
+}
+
+func (r *KeaDhcp4ServerReconciler) reconcileHAWorkload(ctx context.Context, server client.Object, component string, pp dhcp4PodParams, replicas *int32, configHash string, storkAgent *resources.StorkSidecarParams, ha *keav1alpha1.HAConfig, socket *keav1alpha1.ControlSocket, container keav1alpha1.ContainerConfig, iface, subnet string) (int32, error) {
 	var readyReplicas int32
 
 	// HA mode: create headless Service + StatefulSet.
-	haPort, _ := kea.HAListenerPort(server.Spec.HighAvailability, server.Spec.ControlSocket)
+	haPort, _ := kea.HAListenerPort(ha, socket)
 
 	// Headless Service for StatefulSet DNS.
 	hlSvc := resources.BuildHeadlessService(resources.ServiceParams{
-		Namespace: server.Namespace,
-		CRName:    server.Name,
+		Namespace: server.GetNamespace(),
+		CRName:    server.GetName(),
 		Component: component,
 		Port:      haPort,
 		Protocol:  corev1.ProtocolTCP,
@@ -359,9 +364,9 @@ func (r *KeaDhcp4ServerReconciler) reconcileDhcp4HAWorkload(
 		secretNames = make(map[int]string, int(*replicas))
 	}
 	for i := int32(0); i < *replicas; i++ {
-		cmNames[int(i)] = resources.HAConfigMapRevisionName(server.Name, component, int(i), rev)
+		cmNames[int(i)] = resources.HAConfigMapRevisionName(server.GetName(), component, int(i), rev)
 		if secretNames != nil {
-			secretNames[int(i)] = resources.HAConfigSecretRevisionName(server.Name, component, int(i), rev)
+			secretNames[int(i)] = resources.HAConfigSecretRevisionName(server.GetName(), component, int(i), rev)
 		}
 	}
 
@@ -369,8 +374,8 @@ func (r *KeaDhcp4ServerReconciler) reconcileDhcp4HAWorkload(
 	// The headless Service resolves to ephemeral pod IPs, but per-pod Services
 	// have stable ClusterIPs that survive pod restarts.
 	svcParams := resources.ServiceParams{
-		Namespace: server.Namespace,
-		CRName:    server.Name,
+		Namespace: server.GetNamespace(),
+		CRName:    server.GetName(),
 		Component: component,
 		Port:      haPort,
 		Protocol:  corev1.ProtocolTCP,
@@ -386,7 +391,7 @@ func (r *KeaDhcp4ServerReconciler) reconcileDhcp4HAWorkload(
 	// hostnames (with stable ClusterIPs). The init container resolves the Service
 	// DNS and replaces the headless hostname in the config.
 	peerHostnameMap := make(map[string]string)
-	for i, peer := range server.Spec.HighAvailability.Peers {
+	for i, peer := range ha.Peers {
 		u, err := url.Parse(peer.URL)
 		if err != nil {
 			continue
@@ -395,48 +400,51 @@ func (r *KeaDhcp4ServerReconciler) reconcileDhcp4HAWorkload(
 		if err := resources.ValidateHostname(headlessHostname); err != nil {
 			return readyReplicas, fmt.Errorf("HA peer %d URL: %w", i, err)
 		}
-		perPodSvcName := resources.PerPodServiceName(server.Name, component, i)
-		perPodSvcHostname := fmt.Sprintf("%s.%s.svc.cluster.local", perPodSvcName, server.Namespace)
+		perPodSvcName := resources.PerPodServiceName(server.GetName(), component, i)
+		perPodSvcHostname := fmt.Sprintf("%s.%s.svc.cluster.local", perPodSvcName, server.GetNamespace())
 		peerHostnameMap[headlessHostname] = perPodSvcHostname
 	}
 
 	// Build peer address map from HA peer specs.
 	peerAddresses := make(map[int]string)
-	for i, peer := range server.Spec.HighAvailability.Peers {
+	for i, peer := range ha.Peers {
 		if peer.Address != "" {
 			peerAddresses[i] = peer.Address
 		}
 	}
 
 	sp := resources.StatefulSetParams{
-		Namespace:          server.Namespace,
-		CRName:             server.Name,
+		Namespace:          server.GetNamespace(),
+		CRName:             server.GetName(),
 		Component:          component,
 		Command:            resources.DefaultCommandForComponent(component),
 		ConfigFileName:     resources.ConfigFileName(component),
 		Image:              pp.image,
-		ImagePullPolicy:    server.Spec.Container.ImagePullPolicy,
+		ImagePullPolicy:    container.ImagePullPolicy,
 		Replicas:           replicas,
-		Resources:          server.Spec.Container.Resources,
+		Resources:          container.Resources,
 		HostNetwork:        pp.hostNetwork,
 		NodeSelector:       pp.nodeSelector,
 		Tolerations:        pp.tolerations,
 		Affinity:           pp.affinity,
 		TLSSecretName:      pp.tlsSecretName,
-		ServiceAccountName: resources.ServiceAccountName(server.Name),
+		ServiceAccountName: resources.ServiceAccountName(server.GetName()),
 		ConfigHash:         configHash,
-		ImagePullSecrets:   server.Spec.Container.ImagePullSecrets,
+		ImagePullSecrets:   container.ImagePullSecrets,
 		PodAnnotations:     pp.podAnnotations,
 		ConfigMapNames:     cmNames,
 		PeerHostnameMap:    peerHostnameMap,
-		NADInterface:       nadInterface(server),
-		NADSubnet:          nadSubnet(server),
+		NADInterface:       iface,
+		NADSubnet:          subnet,
 		PeerAddresses:      peerAddresses,
 		StorkAgent:         storkAgent,
 		ConfigSecretNames:  secretNames,
 		LeaseClaim:         pp.leaseClaim,
 	}
 	sts := resources.BuildStatefulSet(sp)
+	if component == resources.ComponentDhcp6 {
+		mergeOperatorAnnotations(sts, map[string]string{dhcp6PeerAnnotation: dhcp6PeerIdentity(ha)})
+	}
 	withAppliedCredentials(sts, pp.appliedCredentials)
 	applyTemplateHold(sts, pp.templateHold)
 	if pp.templateHold.keep == nil {
@@ -450,8 +458,8 @@ func (r *KeaDhcp4ServerReconciler) reconcileDhcp4HAWorkload(
 	// Get ready replicas from StatefulSet.
 	currentSTS := &appsv1.StatefulSet{}
 	stsKey := types.NamespacedName{
-		Name:      resources.StatefulSetName(server.Name, component),
-		Namespace: server.Namespace,
+		Name:      resources.StatefulSetName(server.GetName(), component),
+		Namespace: server.GetNamespace(),
 	}
 	if err := r.Get(ctx, stsKey, currentSTS); err == nil {
 		readyReplicas = currentSTS.Status.ReadyReplicas
@@ -616,7 +624,11 @@ func renderDhcp4(renderer *kea.Dhcp4ConfigRenderer, server *keav1alpha1.KeaDhcp4
 		return nil, nil, leaseStoragePlan{}, err
 	}
 	if haEnabled {
-		plan, err := planHAConfigs(renderer, server.Spec.HighAvailability, replicas)
+		perPeer, err := postgresRenderer(renderer, server.Spec.LeaseDatabase, server.Spec.HighAvailability, &replicas)
+		if err != nil {
+			return nil, nil, storage, err
+		}
+		plan, err := planHAConfigs(perPeer, server.Spec.HighAvailability, replicas)
 		return plan, nil, storage, err
 	}
 	configJSON, err := renderer.RenderJSON()
@@ -629,7 +641,7 @@ func renderDhcp4(renderer *kea.Dhcp4ConfigRenderer, server *keav1alpha1.KeaDhcp4
 // not by a configuration change). When credentials are referenced, the same
 // configuration with the credentials rendered in also goes into an
 // operator-owned Secret per ConfigMap, which the pods mount.
-func (r *KeaDhcp4ServerReconciler) writeDhcp4Configs(ctx context.Context, server *keav1alpha1.KeaDhcp4Server,
+func (r *KeaDhcp4ServerReconciler) writeDhcp4Configs(ctx context.Context, server client.Object,
 	component string, labels map[string]string, plan *haConfigPlan, configJSON []byte, credValues map[string]string) (string, error) {
 	fileName := resources.ConfigFileName(component)
 	if plan != nil {
@@ -640,7 +652,7 @@ func (r *KeaDhcp4ServerReconciler) writeDhcp4Configs(ctx context.Context, server
 			rev := resources.ShortRevision(plan.hash)
 			for i, cfg := range plan.configs {
 				if err := writeConfigSecret(ctx, r.Client, r.Scheme, server,
-					resources.HAConfigSecretRevisionName(server.Name, component, i, rev), fileName, cfg, credValues,
+					resources.HAConfigSecretRevisionName(server.GetName(), component, i, rev), fileName, cfg, credValues,
 					withConfigRevision(labels, rev)); err != nil {
 					return "", err
 				}
@@ -648,13 +660,13 @@ func (r *KeaDhcp4ServerReconciler) writeDhcp4Configs(ctx context.Context, server
 		}
 		return plan.hash, nil
 	}
-	cm := resources.BuildConfigMap(server.Namespace, server.Name, component, configJSON, labels)
+	cm := resources.BuildConfigMap(server.GetNamespace(), server.GetName(), component, configJSON, labels)
 	if err := reconcileResource(ctx, r.Client, r.Scheme, server, cm); err != nil {
 		return "", fmt.Errorf("writing ConfigMap: %w", err)
 	}
 	if credValues != nil {
 		if err := writeConfigSecret(ctx, r.Client, r.Scheme, server,
-			resources.ConfigSecretName(server.Name, component), fileName, configJSON, credValues, labels); err != nil {
+			resources.ConfigSecretName(server.GetName(), component), fileName, configJSON, credValues, labels); err != nil {
 			return "", err
 		}
 	}
@@ -668,7 +680,7 @@ func (r *KeaDhcp4ServerReconciler) writeDhcp4Configs(ctx context.Context, server
 // one complete revision.
 func (r *KeaDhcp4ServerReconciler) applyHAConfigs(
 	ctx context.Context,
-	server *keav1alpha1.KeaDhcp4Server,
+	server client.Object,
 	component string,
 	labels map[string]string,
 	plan *haConfigPlan,
@@ -677,7 +689,7 @@ func (r *KeaDhcp4ServerReconciler) applyHAConfigs(
 	staged := withConfigRevision(labels, rev)
 	for i, configJSON := range plan.configs {
 		cm := &corev1.ConfigMap{
-			ObjectMeta: resources.ConfigMapMeta(resources.HAConfigMapRevisionName(server.Name, component, i, rev), server.Namespace, staged),
+			ObjectMeta: resources.ConfigMapMeta(resources.HAConfigMapRevisionName(server.GetName(), component, i, rev), server.GetNamespace(), staged),
 			Data: map[string]string{
 				resources.ConfigFileName(component): string(configJSON),
 			},
@@ -859,13 +871,7 @@ func computeNADAddresses(subnetCIDR string, replicas int) []string {
 // dhcp4CredentialEnv builds the SecretKeyRef env vars for every database that
 // references credentials and points the renderer at their placeholders.
 func dhcp4CredentialEnv(server *keav1alpha1.KeaDhcp4Server, renderer *kea.Dhcp4ConfigRenderer) []corev1.EnvVar {
-	var secretEnvVars []corev1.EnvVar
-
-	if server.Spec.LeaseDatabase != nil && server.Spec.LeaseDatabase.CredentialsSecretRef != nil {
-		envs, userPh, passPh := dbCredentialEnvVars("KEA_LEASE_DB", server.Spec.LeaseDatabase)
-		secretEnvVars = append(secretEnvVars, envs...)
-		renderer.LeaseDBCreds = kea.DBCredentials{User: userPh, Password: passPh}
-	}
+	secretEnvVars := leaseCredentialEnv(server.Spec.LeaseDatabase, server.Spec.HighAvailability, server.Spec.Replicas, &renderer.LeaseDBCreds)
 	if server.Spec.HostsDatabase != nil && server.Spec.HostsDatabase.CredentialsSecretRef != nil {
 		envs, userPh, passPh := dbCredentialEnvVars("KEA_HOSTS_DB", server.Spec.HostsDatabase)
 		secretEnvVars = append(secretEnvVars, envs...)

@@ -103,7 +103,15 @@ func (r *KeaDhcp6ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	configJSON, storage, err := renderDhcp6(renderer, server)
+	managed := server.Spec.HighAvailability != nil && server.Spec.Replicas != nil && *server.Spec.Replicas > 1
+	var plan *haConfigPlan
+	var configJSON []byte
+	var storage leaseStoragePlan
+	if managed {
+		plan, storage, err = planDhcp6HA(renderer, server)
+	} else {
+		configJSON, storage, err = renderDhcp6(renderer, server)
+	}
 	if err != nil {
 		changed := markConfigInvalid(&server.Status.Conditions, "RenderError", err.Error())
 		server.Status.Phase = keav1alpha1.PhaseError
@@ -116,25 +124,18 @@ func (r *KeaDhcp6ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, fmt.Errorf("rendering config: %w", err)
 	}
 
-	// 3. Compute config hash.
-	configHash := kea.ComputeHash(configJSON)
-
-	setCondition(&server.Status.Conditions, keav1alpha1.ConditionTypeConfigValid, "True", "ConfigRendered", "Configuration rendered successfully")
-
-	labels := resources.CommonLabels(server.Name, component)
-
-	// 4. Reconcile ConfigMap.
-	cm := resources.BuildConfigMap(server.Namespace, server.Name, component, configJSON, labels)
-	if err := reconcileResource(ctx, r.Client, r.Scheme, server, cm); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reconciling ConfigMap: %w", err)
+	// Reject incompatible changes before publishing any new configuration.
+	shared := &KeaDhcp4ServerReconciler{Client: r.Client, Scheme: r.Scheme, APIReader: r.APIReader}
+	key := types.NamespacedName{Name: resources.DeploymentName(server.Name, component), Namespace: server.Namespace}
+	existing, err := r.checkDhcp6Workload(ctx, shared.reader(), key, managed, storage, server)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	// The ConfigMap keeps the placeholder configuration; with credentials,
-	// the pods mount an operator-owned Secret with them rendered in.
-	if credValues != nil {
-		if err := writeConfigSecret(ctx, r.Client, r.Scheme, server, resources.ConfigSecretName(server.Name, component),
-			resources.ConfigFileName(component), configJSON, credValues, labels); err != nil {
-			return ctrl.Result{}, err
-		}
+	setCondition(&server.Status.Conditions, keav1alpha1.ConditionTypeConfigValid, "True", "ConfigRendered", "Configuration rendered successfully")
+	labels := resources.CommonLabels(server.Name, component)
+	configHash, err := shared.writeDhcp4Configs(ctx, server, component, labels, plan, configJSON, credValues)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// 5. Reconcile ServiceAccount.
@@ -160,11 +161,6 @@ func (r *KeaDhcp6ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	pp := r.resolveDhcp6PodParams(server)
 	durable := leasesDurable(server.Spec.LeaseDatabase, storage)
 	reportLeasesDurable(&server.Status.Conditions, server.Spec.LeaseDatabase, storage)
-	existing, err := getWorkload(ctx, r.Client,
-		types.NamespacedName{Name: resources.DeploymentName(server.Name, component), Namespace: server.Namespace}, false)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	// The configuration as earlier template revisions rendered it, so that
 	// the probe control socket alone does not restart held pods.
 	hashes := configHashes{current: configHash}
@@ -184,37 +180,56 @@ func (r *KeaDhcp6ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	dp := resources.DeploymentParams{
-		Namespace:          server.Namespace,
-		CRName:             server.Name,
-		Component:          component,
-		Command:            resources.DefaultCommandForComponent(component),
-		ConfigFileName:     resources.ConfigFileName(component),
-		ConfigMapName:      resources.ConfigMapName(server.Name, component),
-		Image:              pp.image,
-		ImagePullPolicy:    server.Spec.Container.ImagePullPolicy,
-		Replicas:           replicas,
-		Resources:          server.Spec.Container.Resources,
-		HostNetwork:        pp.hostNetwork,
-		NodeSelector:       pp.nodeSelector,
-		Tolerations:        pp.tolerations,
-		Affinity:           pp.affinity,
-		TLSSecretName:      pp.tlsSecretName,
-		ServiceAccountName: resources.ServiceAccountName(server.Name),
-		ConfigHash:         configHash,
-		ImagePullSecrets:   server.Spec.Container.ImagePullSecrets,
-		PodAnnotations:     pp.podAnnotations,
-		StorkAgent:         storkAgent,
-		ConfigSecretName:   configSecretName(credValues != nil, server.Name, component),
-		LeaseClaimName:     storage.claimName,
+	if managed {
+		params := dhcp4PodParams{
+			image:              pp.image,
+			hostNetwork:        pp.hostNetwork,
+			nodeSelector:       pp.nodeSelector,
+			tolerations:        pp.tolerations,
+			affinity:           pp.affinity,
+			podAnnotations:     pp.podAnnotations,
+			tlsSecretName:      pp.tlsSecretName,
+			appliedCredentials: rollout.applied,
+			templateHold:       hold,
+			existing:           existing,
+			leaseClaim:         storage.claim,
+			configFromSecret:   credValues != nil,
+		}
+		if _, err := shared.reconcileHAWorkload(ctx, server, component, params, replicas, configHash, storkAgent, server.Spec.HighAvailability, server.Spec.ControlSocket, server.Spec.Container, "", ""); err != nil {
+			return ctrl.Result{}, err
+		}
+	} else {
+		dp := resources.DeploymentParams{
+			Namespace:          server.Namespace,
+			CRName:             server.Name,
+			Component:          component,
+			Command:            resources.DefaultCommandForComponent(component),
+			ConfigFileName:     resources.ConfigFileName(component),
+			ConfigMapName:      resources.ConfigMapName(server.Name, component),
+			Image:              pp.image,
+			ImagePullPolicy:    server.Spec.Container.ImagePullPolicy,
+			Replicas:           replicas,
+			Resources:          server.Spec.Container.Resources,
+			HostNetwork:        pp.hostNetwork,
+			NodeSelector:       pp.nodeSelector,
+			Tolerations:        pp.tolerations,
+			Affinity:           pp.affinity,
+			TLSSecretName:      pp.tlsSecretName,
+			ServiceAccountName: resources.ServiceAccountName(server.Name),
+			ConfigHash:         configHash,
+			ImagePullSecrets:   server.Spec.Container.ImagePullSecrets,
+			PodAnnotations:     pp.podAnnotations,
+			StorkAgent:         storkAgent,
+			ConfigSecretName:   configSecretName(credValues != nil, server.Name, component),
+			LeaseClaimName:     storage.claimName,
+		}
+		deploy := resources.BuildDeployment(dp)
+		withAppliedCredentials(deploy, rollout.applied)
+		applyTemplateHold(deploy, hold)
+		if err := reconcileResource(ctx, r.Client, r.Scheme, server, deploy); err != nil {
+			return ctrl.Result{}, fmt.Errorf("reconciling Deployment: %w", err)
+		}
 	}
-	deploy := resources.BuildDeployment(dp)
-	withAppliedCredentials(deploy, rollout.applied)
-	applyTemplateHold(deploy, hold)
-	if err := reconcileResource(ctx, r.Client, r.Scheme, server, deploy); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reconciling Deployment: %w", err)
-	}
-
 	// 7. Reconcile Service if control socket is HTTP.
 	if err := r.reconcileDhcp6ControlService(ctx, server, component); err != nil {
 		return ctrl.Result{}, err
@@ -368,26 +383,32 @@ func (r *KeaDhcp6ServerReconciler) reconcileDhcp6StorkMonitoring(ctx context.Con
 // updateDhcp6Status updates the CR status (replicas, hash, conditions, phase,
 // instances) and returns how soon to collect the instances' status again.
 func (r *KeaDhcp6ServerReconciler) updateDhcp6Status(ctx context.Context, server *keav1alpha1.KeaDhcp6Server, component, configHash string, replicas *int32) (time.Duration, error) {
-	currentDeploy := &appsv1.Deployment{}
+	managed := server.Spec.HighAvailability != nil && *replicas > 1
 	var readyReplicas int32
 	deployKey := types.NamespacedName{
 		Name:      resources.DeploymentName(server.Name, component),
 		Namespace: server.Namespace,
 	}
-	if err := r.Get(ctx, deployKey, currentDeploy); err == nil {
-		readyReplicas = currentDeploy.Status.ReadyReplicas
+	workload, err := getWorkload(ctx, r.Client, deployKey, managed)
+	if err != nil {
+		return 0, err
+	}
+	switch w := workload.(type) {
+	case *appsv1.StatefulSet:
+		readyReplicas = w.Status.ReadyReplicas
+	case *appsv1.Deployment:
+		readyReplicas = w.Status.ReadyReplicas
 	}
 
 	server.Status.ReadyReplicas = readyReplicas
 	server.Status.ConfigHash = configHash
 	server.Status.ConfigMapRef = resources.ConfigMapName(server.Name, component)
+	if managed {
+		server.Status.ConfigMapRef = resources.HAConfigMapRevisionName(server.Name, component, 0, resources.ShortRevision(configHash))
+	}
 	server.Status.ObservedGeneration = server.Generation
 	clearDegraded(&server.Status.Conditions)
 
-	var workload client.Object
-	if currentDeploy.UID != "" {
-		workload = currentDeploy
-	}
 	reader := r.APIReader
 	if reader == nil {
 		reader = r.Client
@@ -427,13 +448,7 @@ func (r *KeaDhcp6ServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // dhcp6CredentialEnv builds the SecretKeyRef env vars for every database that
 // references credentials and points the renderer at their placeholders.
 func dhcp6CredentialEnv(server *keav1alpha1.KeaDhcp6Server, renderer *kea.Dhcp6ConfigRenderer) []corev1.EnvVar {
-	var secretEnvVars []corev1.EnvVar
-
-	if server.Spec.LeaseDatabase != nil && server.Spec.LeaseDatabase.CredentialsSecretRef != nil {
-		envs, userPh, passPh := dbCredentialEnvVars("KEA_LEASE_DB", server.Spec.LeaseDatabase)
-		secretEnvVars = append(secretEnvVars, envs...)
-		renderer.LeaseDBCreds = kea.DBCredentials{User: userPh, Password: passPh}
-	}
+	secretEnvVars := leaseCredentialEnv(server.Spec.LeaseDatabase, server.Spec.HighAvailability, server.Spec.Replicas, &renderer.LeaseDBCreds)
 	if server.Spec.HostsDatabase != nil && server.Spec.HostsDatabase.CredentialsSecretRef != nil {
 		envs, userPh, passPh := dbCredentialEnvVars("KEA_HOSTS_DB", server.Spec.HostsDatabase)
 		secretEnvVars = append(secretEnvVars, envs...)
@@ -454,12 +469,16 @@ func dhcp6CredentialEnv(server *keav1alpha1.KeaDhcp6Server, renderer *kea.Dhcp6C
 }
 
 // renderDhcp6 validates the lease storage and renders the configuration. The
-// DHCPv6 server always runs as a Deployment, so only standalone storage
+// This path handles Deployments, so only standalone storage
 // (ExistingClaim) applies.
 func renderDhcp6(renderer *kea.Dhcp6ConfigRenderer, server *keav1alpha1.KeaDhcp6Server) ([]byte, leaseStoragePlan, error) {
 	replicas := int32(1)
 	if server.Spec.Replicas != nil {
 		replicas = *server.Spec.Replicas
+	}
+	// All replicas of a Deployment share one rendered HA identity.
+	if server.Spec.HighAvailability != nil && replicas > 1 {
+		return nil, leaseStoragePlan{}, fmt.Errorf("DHCPv6 HA replicas would share this-server-name; configure one server per resource")
 	}
 	storage, err := planLeaseStorage(server.Spec.LeaseStorage, server.Spec.LeaseDatabase, false, replicas)
 	if err != nil {
@@ -467,4 +486,78 @@ func renderDhcp6(renderer *kea.Dhcp6ConfigRenderer, server *keav1alpha1.KeaDhcp6
 	}
 	configJSON, err := renderer.RenderJSON()
 	return configJSON, storage, err
+}
+
+func planDhcp6HA(renderer *kea.Dhcp6ConfigRenderer, server *keav1alpha1.KeaDhcp6Server) (*haConfigPlan, leaseStoragePlan, error) {
+	s := server.Spec
+	ha := s.HighAvailability
+	if ha == nil || s.Replicas == nil || *s.Replicas != 2 || len(ha.Peers) != 2 || ha.Mode != dhcp6HotStandby || ha.Peers[0].Role != "primary" || ha.Peers[1].Role != "standby" {
+		return nil, leaseStoragePlan{}, fmt.Errorf("managed DHCPv6 requires two hot-standby peers ordered primary, standby")
+	}
+	db := s.LeaseDatabase
+	perPeer, err := postgresRenderer(renderer, db, ha, s.Replicas)
+	if err != nil {
+		return nil, leaseStoragePlan{}, err
+	}
+	if db != nil && db.Type == keav1alpha1.DatabaseTypePostgreSQL {
+		db = nil // The per-peer claim persists the DUID, not database leases.
+	}
+	storage, err := planLeaseStorage(s.LeaseStorage, db, true, 2)
+	if err != nil {
+		return nil, storage, err
+	}
+	if storage.claim == nil {
+		return nil, storage, fmt.Errorf("managed DHCPv6 requires ClaimTemplate for persistent DUID and leases")
+	}
+	plan, err := planHAConfigs(perPeer, ha, 2)
+	return plan, storage, err
+}
+
+const dhcp6PeerAnnotation = "kea.openshift.io/dhcp6-ordinal-peers"
+
+func dhcp6PeerIdentity(ha *keav1alpha1.HAConfig) string {
+	return fmt.Sprintf("%q %q", ha.Peers[0].Name, ha.Peers[1].Name)
+}
+
+func dhcp6MigrationReason(existing, other client.Object, storage leaseStoragePlan, ha *keav1alpha1.HAConfig) string {
+	if other != nil {
+		return "DHCPv6 workload mode change requires a maintenance migration"
+	}
+	sts, ok := existing.(*appsv1.StatefulSet)
+	if !ok {
+		return ""
+	}
+	if claimTemplateSignature(sts.Spec.VolumeClaimTemplates) != desiredClaimTemplateSignature(storage) {
+		return "DHCPv6 lease claim change requires a maintenance migration"
+	}
+	if sts.Annotations[dhcp6PeerAnnotation] != dhcp6PeerIdentity(ha) {
+		return "DHCPv6 peer identity change requires a maintenance migration to preserve DUID ownership"
+	}
+	return ""
+}
+
+const dhcp6HotStandby = "hot-standby"
+
+func (r *KeaDhcp6ServerReconciler) checkDhcp6Workload(ctx context.Context, reader client.Reader, key types.NamespacedName, managed bool, storage leaseStoragePlan, server *keav1alpha1.KeaDhcp6Server) (client.Object, error) {
+	existing, err := getWorkload(ctx, reader, key, managed)
+	if err != nil {
+		return nil, err
+	}
+	other, err := getWorkload(ctx, reader, key, !managed)
+	if err != nil {
+		return nil, err
+	}
+	if reason := dhcp6MigrationReason(existing, other, storage, server.Spec.HighAvailability); reason != "" {
+		changed := markConfigInvalid(&server.Status.Conditions, "MigrationRequired", reason)
+		if changed {
+			r.Recorder.Event(server, corev1.EventTypeWarning, "MigrationRequired", reason)
+		}
+		server.Status.Phase = keav1alpha1.PhaseError
+		if err := r.Status().Update(ctx, server); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%s", reason)
+	}
+
+	return existing, nil
 }
