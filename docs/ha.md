@@ -2,6 +2,16 @@
 
 This guide walks through deploying a Kea DHCPv4 server in **High Availability (HA) load-balancing mode** on OpenShift, including an optional MySQL backend using the Percona XtraDB Cluster Operator.
 
+## IPv4 address announcement
+
+When a DHCPv4 StatefulSet assigns a static address on a secondary interface,
+a replacement pod can retain its IP but change its MAC. To refresh peer ARP
+caches, set `spec.placement.podAnnotations["kea.openshift.io/announce-nad-address"]`
+to the string `"true"`. This is disabled by default. It requires arping in the
+daemon image and sends one unsolicited ARP only after successful assignment.
+Failure is logged and does not block startup. Verify the relay's neighbor table
+and the first renewal after replacement. This does not apply to DHCPv6.
+
 ## HA mutual TLS
 
 **Upgrade warning:** older builds mounted an HA Secret but did not render the
