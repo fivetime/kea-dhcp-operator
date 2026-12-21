@@ -67,6 +67,20 @@ func checkHAListeners(ha *keav1alpha1.HAConfig, cs *keav1alpha1.ControlSocket, t
 	if ha == nil {
 		return nil
 	}
+	if ha.TLS != nil {
+		if ha.TLS.SecretRef.Name == "" || (ha.TLS.CertRequired != nil && !*ha.TLS.CertRequired) {
+			return fmt.Errorf("HA mutual TLS requires secretRef.name and client certificates")
+		}
+		if cs != nil && cs.TLSSecretName == ha.TLS.SecretRef.Name {
+			return fmt.Errorf("HA and management must use distinct TLS Secrets")
+		}
+		for _, peer := range ha.Peers {
+			u, err := url.Parse(peer.URL)
+			if err != nil || u.Scheme != keav1alpha1.SocketTypeHTTPS || u.Hostname() == "" {
+				return fmt.Errorf("HA TLS requires an HTTPS URL for peer %q", peer.Name)
+			}
+		}
+	}
 	defaultPort, _ := HAListenerPort(ha, cs)
 	for _, peer := range ha.Peers {
 		host, port, err := peerEndpoint(peer.URL, defaultPort)
@@ -166,6 +180,12 @@ func renderHAHooks(ha *keav1alpha1.HAConfig, serverNameOverride string, haListen
 	// Build the HA configuration map
 	haConfig := map[string]interface{}{
 		"this-server-name": serverName,
+	}
+	if ha.TLS != nil {
+		haConfig["trust-anchor"] = "/etc/kea/ha-tls/ca.crt"
+		haConfig["cert-file"] = "/etc/kea/ha-tls/tls.crt"
+		haConfig["key-file"] = "/etc/kea/ha-tls/tls.key"
+		haConfig["require-client-certs"] = true
 	}
 	setIfNotEmpty(haConfig, "mode", ha.Mode)
 	setIfNotNil(haConfig, "heartbeat-delay", ha.HeartbeatDelay)

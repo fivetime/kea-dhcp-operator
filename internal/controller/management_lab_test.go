@@ -25,29 +25,12 @@ func TestManagementLab(t *testing.T) {
 		for _, tls := range []bool{false, true} {
 			t.Run(fmt.Sprintf("dhcp%s/tls=%t", family, tls), func(t *testing.T) {
 				dir, run := t.TempDir(), t.TempDir()
-				image := managementImage(family)
+				image := keaTestImage(family)
 				var cs *api.ControlSocket
 				if tls {
 					port := int32(9443)
 					cs = &api.ControlSocket{SocketType: api.SocketTypeHTTPS, SocketAddress: "127.0.0.1", SocketPort: &port, TLSSecretName: "test"}
-					if err := os.Mkdir(dir+"/tls", 0700); err != nil {
-						t.Fatal(err)
-					}
-					cert := func(args ...string) {
-						cmd := exec.Command("openssl", args...)
-						cmd.Dir = dir + "/tls"
-						if out, err := cmd.CombinedOutput(); err != nil {
-							t.Fatalf("%v: %s", err, out)
-						}
-					}
-					cert("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Lab", "-keyout", "ca.key", "-out", "ca.crt")
-					for _, name := range []string{"tls", "client"} {
-						cert("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN="+name, "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", name+".key", "-out", name+".csr")
-						cert("x509", "-req", "-days", "1", "-in", name+".csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-copy_extensions", "copy", "-out", name+".crt")
-					}
-					if err := os.Remove(dir + "/tls/ca.key"); err != nil {
-						t.Fatal(err)
-					}
+					issueTestCertificates(t, dir+"/tls", "IP:127.0.0.1")
 				}
 				var cfg []byte
 				var err error
@@ -165,10 +148,24 @@ func managementRun(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func managementImage(family string) string {
-	tag := os.Getenv("KEA_TEST_VERSION")
-	if tag == "" {
-		tag = "3.0.5"
+func issueTestCertificates(t *testing.T, dir, san string) {
+	t.Helper()
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
 	}
-	return "docker.cloudsmith.io/isc/docker/kea-dhcp" + family + ":" + tag
+	cert := func(args ...string) {
+		cmd := exec.Command("openssl", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	cert("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN="+strings.ReplaceAll(san, ":", "-"), "-keyout", "ca.key", "-out", "ca.crt")
+	for _, name := range []string{"tls", "client"} {
+		cert("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN="+name, "-addext", "subjectAltName="+san, "-keyout", name+".key", "-out", name+".csr")
+		cert("x509", "-req", "-days", "1", "-in", name+".csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-copy_extensions", "copy", "-out", name+".crt")
+	}
+	if err := os.Remove(dir + "/ca.key"); err != nil {
+		t.Fatal(err)
+	}
 }

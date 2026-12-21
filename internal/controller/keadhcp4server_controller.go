@@ -227,13 +227,14 @@ func (r *KeaDhcp4ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // dhcp4PodParams holds resolved pod-level parameters shared between the HA
 // StatefulSet and standard Deployment workload builders.
 type dhcp4PodParams struct {
-	image          string
-	hostNetwork    bool
-	nodeSelector   map[string]string
-	tolerations    []corev1.Toleration
-	affinity       *corev1.Affinity
-	podAnnotations map[string]string
-	tlsSecretName  string
+	image           string
+	hostNetwork     bool
+	nodeSelector    map[string]string
+	tolerations     []corev1.Toleration
+	affinity        *corev1.Affinity
+	podAnnotations  map[string]string
+	tlsSecretName   string
+	haTLSSecretName string
 	// appliedCredentials is recorded on the workload object.
 	appliedCredentials string
 	// templateHold keeps an earlier release's pod template; see decideTemplateHold.
@@ -264,8 +265,9 @@ func (r *KeaDhcp4ServerReconciler) resolveDhcp4PodParams(server *keav1alpha1.Kea
 		pp.podAnnotations = server.Spec.Placement.PodAnnotations
 	}
 	if server.Spec.HighAvailability != nil && server.Spec.HighAvailability.TLS != nil {
-		pp.tlsSecretName = server.Spec.HighAvailability.TLS.SecretRef.Name
-	} else if cs := server.Spec.ControlSocket; cs != nil && cs.SocketType == keav1alpha1.SocketTypeHTTPS {
+		pp.haTLSSecretName = server.Spec.HighAvailability.TLS.SecretRef.Name
+	}
+	if cs := server.Spec.ControlSocket; cs != nil && cs.SocketType == keav1alpha1.SocketTypeHTTPS {
 		pp.tlsSecretName = cs.TLSSecretName
 	}
 	return pp
@@ -428,6 +430,7 @@ func (r *KeaDhcp4ServerReconciler) reconcileHAWorkload(ctx context.Context, serv
 		Tolerations:        pp.tolerations,
 		Affinity:           pp.affinity,
 		TLSSecretName:      pp.tlsSecretName,
+		HATLSSecretName:    pp.haTLSSecretName,
 		ServiceAccountName: resources.ServiceAccountName(server.GetName()),
 		ConfigHash:         configHash,
 		ImagePullSecrets:   container.ImagePullSecrets,
@@ -497,6 +500,7 @@ func (r *KeaDhcp4ServerReconciler) reconcileDhcp4Deployment(
 		Tolerations:        pp.tolerations,
 		Affinity:           pp.affinity,
 		TLSSecretName:      pp.tlsSecretName,
+		HATLSSecretName:    pp.haTLSSecretName,
 		ServiceAccountName: resources.ServiceAccountName(server.Name),
 		ConfigHash:         configHash,
 		ImagePullSecrets:   server.Spec.Container.ImagePullSecrets,
@@ -528,7 +532,7 @@ func (r *KeaDhcp4ServerReconciler) reconcileDhcp4Deployment(
 // reconcileDhcp4ControlService reconciles the control-socket Service when the
 // control socket uses HTTP.
 func (r *KeaDhcp4ServerReconciler) reconcileDhcp4ControlService(ctx context.Context, server *keav1alpha1.KeaDhcp4Server, component string) error {
-	if server.Spec.ControlSocket == nil || server.Spec.ControlSocket.SocketType != "http" {
+	if server.Spec.ControlSocket == nil || server.Spec.ControlSocket.SocketType != httpSocketType {
 		return nil
 	}
 	port := kea.DefaultHAListenerPort

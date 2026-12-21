@@ -56,6 +56,7 @@ type StatefulSetParams struct {
 	Tolerations        []corev1.Toleration
 	Affinity           *corev1.Affinity
 	TLSSecretName      string
+	HATLSSecretName    string
 	ServiceAccountName string
 	ConfigHash         string
 	ImagePullSecrets   []corev1.LocalObjectReference
@@ -205,22 +206,7 @@ func BuildStatefulSet(p StatefulSetParams) *appsv1.StatefulSet {
 		},
 	}
 
-	// Optional TLS secret volume.
-	if p.TLSSecretName != "" {
-		volumes = append(volumes, corev1.Volume{
-			Name: TLSVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: p.TLSSecretName,
-				},
-			},
-		})
-		mainVolumeMounts = append(mainVolumeMounts, corev1.VolumeMount{
-			Name:      TLSVolumeName,
-			MountPath: TLSMountPath,
-			ReadOnly:  true,
-		})
-	}
+	volumes, mainVolumeMounts = appendTLSVolumes(volumes, mainVolumeMounts, p.TLSSecretName, p.HATLSSecretName)
 
 	// Security context for the main container.
 	addCaps := []corev1.Capability{

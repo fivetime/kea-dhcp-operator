@@ -189,6 +189,7 @@ func (r *KeaDhcp6ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			affinity:           pp.affinity,
 			podAnnotations:     pp.podAnnotations,
 			tlsSecretName:      pp.tlsSecretName,
+			haTLSSecretName:    pp.haTLSSecretName,
 			appliedCredentials: rollout.applied,
 			templateHold:       hold,
 			existing:           existing,
@@ -215,6 +216,7 @@ func (r *KeaDhcp6ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			Tolerations:        pp.tolerations,
 			Affinity:           pp.affinity,
 			TLSSecretName:      pp.tlsSecretName,
+			HATLSSecretName:    pp.haTLSSecretName,
 			ServiceAccountName: resources.ServiceAccountName(server.Name),
 			ConfigHash:         configHash,
 			ImagePullSecrets:   server.Spec.Container.ImagePullSecrets,
@@ -252,13 +254,14 @@ func (r *KeaDhcp6ServerReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 // dhcp6PodParams holds resolved pod-level parameters for the Deployment builder.
 type dhcp6PodParams struct {
-	image          string
-	hostNetwork    bool
-	nodeSelector   map[string]string
-	tolerations    []corev1.Toleration
-	affinity       *corev1.Affinity
-	podAnnotations map[string]string
-	tlsSecretName  string
+	image           string
+	hostNetwork     bool
+	nodeSelector    map[string]string
+	tolerations     []corev1.Toleration
+	affinity        *corev1.Affinity
+	podAnnotations  map[string]string
+	tlsSecretName   string
+	haTLSSecretName string
 }
 
 // resolveDhcp6PodParams extracts common pod parameters from the CR spec.
@@ -276,8 +279,9 @@ func (r *KeaDhcp6ServerReconciler) resolveDhcp6PodParams(server *keav1alpha1.Kea
 		pp.podAnnotations = server.Spec.Placement.PodAnnotations
 	}
 	if server.Spec.HighAvailability != nil && server.Spec.HighAvailability.TLS != nil {
-		pp.tlsSecretName = server.Spec.HighAvailability.TLS.SecretRef.Name
-	} else if cs := server.Spec.ControlSocket; cs != nil && cs.SocketType == keav1alpha1.SocketTypeHTTPS {
+		pp.haTLSSecretName = server.Spec.HighAvailability.TLS.SecretRef.Name
+	}
+	if cs := server.Spec.ControlSocket; cs != nil && cs.SocketType == keav1alpha1.SocketTypeHTTPS {
 		pp.tlsSecretName = cs.TLSSecretName
 	}
 	return pp
@@ -320,7 +324,7 @@ func (r *KeaDhcp6ServerReconciler) resolveDhcp6StorkAgent(ctx context.Context, s
 // reconcileDhcp6ControlService reconciles the control-socket Service when the
 // control socket uses HTTP.
 func (r *KeaDhcp6ServerReconciler) reconcileDhcp6ControlService(ctx context.Context, server *keav1alpha1.KeaDhcp6Server, component string) error {
-	if server.Spec.ControlSocket == nil || server.Spec.ControlSocket.SocketType != "http" {
+	if server.Spec.ControlSocket == nil || server.Spec.ControlSocket.SocketType != httpSocketType {
 		return nil
 	}
 	port := kea.DefaultHAListenerPort

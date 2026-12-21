@@ -188,10 +188,10 @@ control-socket:
   tlsSecretName: kea-management
 ```
 
-No HTTPS Service is created. Do not share the mount with HA TLS. Use a
+No HTTPS Service is created. Use a separate Secret for [HA mutual TLS](ha.md#ha-mutual-tls). Use a
 versioned Secret name for rotation and verify rollout before retiring the
 previous certificate. Stork exporter tests use the built-in status socket,
-not this additional listener. This setting does not encrypt the dedicated HA
+not this additional listener. The management socket alone does not encrypt the dedicated HA
 listener. On HA servers, explicitly configure a different
 `high-availability.http-listener-port`. Never expose a probe port.
 

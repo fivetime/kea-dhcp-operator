@@ -131,6 +131,7 @@ type DeploymentParams struct {
 	Tolerations        []corev1.Toleration
 	Affinity           *corev1.Affinity
 	TLSSecretName      string
+	HATLSSecretName    string
 	ServiceAccountName string
 	ConfigHash         string
 	ImagePullSecrets   []corev1.LocalObjectReference
@@ -205,22 +206,7 @@ func BuildDeployment(p DeploymentParams) *appsv1.Deployment {
 		},
 	}
 
-	// Optional TLS secret volume.
-	if p.TLSSecretName != "" {
-		volumes = append(volumes, corev1.Volume{
-			Name: TLSVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: p.TLSSecretName,
-				},
-			},
-		})
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
-			Name:      TLSVolumeName,
-			MountPath: TLSMountPath,
-			ReadOnly:  true,
-		})
-	}
+	volumes, volumeMounts = appendTLSVolumes(volumes, volumeMounts, p.TLSSecretName, p.HATLSSecretName)
 
 	// Security context: drop ALL, add NET_RAW and NET_BIND_SERVICE.
 	addCaps := []corev1.Capability{
@@ -361,4 +347,18 @@ func withShellPrefix(cmd []string, prefix string) []string {
 // control-socket directory and the removal of stale PID files.
 func withRunDirPermissions(cmd []string) []string {
 	return withShellPrefix(cmd, fmt.Sprintf("chmod 750 %s; ", RunMountPath)+RemoveStalePIDFiles)
+}
+
+func appendTLSVolumes(volumes []corev1.Volume, mounts []corev1.VolumeMount, management, ha string) ([]corev1.Volume, []corev1.VolumeMount) {
+	for _, cert := range []struct{ name, path, secret string }{
+		{TLSVolumeName, TLSMountPath, management},
+		{"kea-ha-tls", "/etc/kea/ha-tls", ha},
+	} {
+		if cert.secret == "" {
+			continue
+		}
+		volumes = append(volumes, corev1.Volume{Name: cert.name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: cert.secret}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: cert.name, MountPath: cert.path, ReadOnly: true})
+	}
+	return volumes, mounts
 }
