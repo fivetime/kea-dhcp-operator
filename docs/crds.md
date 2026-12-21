@@ -454,6 +454,41 @@ Each section is optional. Only specified components are deployed.
 
 ---
 
+## PostgreSQL lease databases for managed pairs
+
+The operator does not create databases, schemas, grants or credential Secrets.
+Provision these first. For two HA peers named `east` and `west`, this spec
+fragment selects `leases_east` and `leases_west` on one PostgreSQL endpoint:
+
+```yaml
+lease-database:
+  type: postgresql
+  host: postgres.example.org
+  name: "leases_{peer}"
+  credentialsSecretRef:
+    name: "kea-{peer}"
+```
+
+Use the exact HA peer names, not their ordinal numbers. Expanded Secret names
+must be valid Kubernetes names. Keep database names within 63 bytes.
+Each Secret needs `username` and `password`. Keep peer names stable:
+renaming a peer changes the database or Secret selected; no data is migrated.
+
+| Database name | Secret name | Lease updates and synchronization |
+|---|---|---|
+| Fixed | Fixed or containing `{peer}` | Set both `send-lease-updates` and `sync-leases` to false under `high-availability` |
+| Contains `{peer}` | Fixed or containing `{peer}` | Leave both enabled (default) |
+
+Template expansion is for managed two-peer DHCPv4 or DHCPv6 pairs only.
+Template use and managed DHCPv6 PostgreSQL require a credential Secret and
+enforce these synchronization rules. Existing DHCPv4 pairs with literal names
+keep their previous behavior; review their synchronization settings manually.
+Managed DHCPv6 still requires `leaseStorage.type: ClaimTemplate` for the DUID.
+
+Each running daemon receives its selected configuration. The StatefulSet init
+container mounts both rendered configurations to select one by ordinal.
+Do not treat separate accounts as a security boundary between pods.
+
 ## High Availability
 
 HA is configured via the `high-availability` field on KeaDhcp4Server (for DHCPv6 see [KeaDhcp6Server](#keadhcp6server-kd6)). When set, the operator automatically:

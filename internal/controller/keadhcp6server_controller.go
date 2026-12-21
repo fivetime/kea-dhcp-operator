@@ -446,13 +446,7 @@ func (r *KeaDhcp6ServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // dhcp6CredentialEnv builds the SecretKeyRef env vars for every database that
 // references credentials and points the renderer at their placeholders.
 func dhcp6CredentialEnv(server *keav1alpha1.KeaDhcp6Server, renderer *kea.Dhcp6ConfigRenderer) []corev1.EnvVar {
-	var secretEnvVars []corev1.EnvVar
-
-	if server.Spec.LeaseDatabase != nil && server.Spec.LeaseDatabase.CredentialsSecretRef != nil {
-		envs, userPh, passPh := dbCredentialEnvVars("KEA_LEASE_DB", server.Spec.LeaseDatabase)
-		secretEnvVars = append(secretEnvVars, envs...)
-		renderer.LeaseDBCreds = kea.DBCredentials{User: userPh, Password: passPh}
-	}
+	secretEnvVars := leaseCredentialEnv(server.Spec.LeaseDatabase, server.Spec.HighAvailability, server.Spec.Replicas, &renderer.LeaseDBCreds)
 	if server.Spec.HostsDatabase != nil && server.Spec.HostsDatabase.CredentialsSecretRef != nil {
 		envs, userPh, passPh := dbCredentialEnvVars("KEA_HOSTS_DB", server.Spec.HostsDatabase)
 		secretEnvVars = append(secretEnvVars, envs...)
@@ -498,14 +492,22 @@ func planDhcp6HA(renderer *kea.Dhcp6ConfigRenderer, server *keav1alpha1.KeaDhcp6
 	if ha == nil || s.Replicas == nil || *s.Replicas != 2 || len(ha.Peers) != 2 || ha.Mode != dhcp6HotStandby || ha.Peers[0].Role != "primary" || ha.Peers[1].Role != "standby" {
 		return nil, leaseStoragePlan{}, fmt.Errorf("managed DHCPv6 requires two hot-standby peers ordered primary, standby")
 	}
-	storage, err := planLeaseStorage(s.LeaseStorage, s.LeaseDatabase, true, 2)
+	db := s.LeaseDatabase
+	perPeer, err := postgresRenderer(renderer, db, ha, s.Replicas)
+	if err != nil {
+		return nil, leaseStoragePlan{}, err
+	}
+	if db != nil && db.Type == keav1alpha1.DatabaseTypePostgreSQL {
+		db = nil // The per-peer claim persists the DUID, not database leases.
+	}
+	storage, err := planLeaseStorage(s.LeaseStorage, db, true, 2)
 	if err != nil {
 		return nil, storage, err
 	}
 	if storage.claim == nil {
 		return nil, storage, fmt.Errorf("managed DHCPv6 requires ClaimTemplate for persistent DUID and leases")
 	}
-	plan, err := planHAConfigs(renderer, ha, 2)
+	plan, err := planHAConfigs(perPeer, ha, 2)
 	return plan, storage, err
 }
 
