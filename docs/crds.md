@@ -91,8 +91,8 @@ next retry sends the event again.
 With `control-socket.socket-type: http`, the operator creates a ClusterIP
 Service `<name>-dhcp4` on `socket-port` (`<name>-dhcp6` for
 `KeaDhcp6Server`). The socket accepts every Kea command, including
-configuration changes, and the CRDs don't expose its authentication or TLS
-yet. Keep it on loopback (the default `socket-address`, `127.0.0.1`) unless
+configuration changes. For client certificates use the separate
+[HTTPS socket](control-agent.md#optional-native-management-socket) instead. Keep it on loopback (the default `socket-address`, `127.0.0.1`) unless
 clients outside the pod need it. If they do, listen on `0.0.0.0` and allow
 only those clients with a NetworkPolicy.
 

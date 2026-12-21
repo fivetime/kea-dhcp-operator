@@ -265,6 +265,8 @@ func (r *KeaDhcp4ServerReconciler) resolveDhcp4PodParams(server *keav1alpha1.Kea
 	}
 	if server.Spec.HighAvailability != nil && server.Spec.HighAvailability.TLS != nil {
 		pp.tlsSecretName = server.Spec.HighAvailability.TLS.SecretRef.Name
+	} else if cs := server.Spec.ControlSocket; cs != nil && cs.SocketType == keav1alpha1.SocketTypeHTTPS {
+		pp.tlsSecretName = cs.TLSSecretName
 	}
 	return pp
 }
