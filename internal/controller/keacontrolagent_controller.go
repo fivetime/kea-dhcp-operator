@@ -32,12 +32,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	keav1alpha1 "github.com/openshift/ocp-kea-dhcp/api/v1alpha1"
+	"github.com/openshift/ocp-kea-dhcp/internal/health"
 	"github.com/openshift/ocp-kea-dhcp/internal/kea"
 	"github.com/openshift/ocp-kea-dhcp/internal/resources"
 )
 
 // KeaControlAgentReconciler reconciles a KeaControlAgent object.
 type KeaControlAgentReconciler struct {
+	DisableSecretWatch bool
 	client.Client
 	Scheme      *runtime.Scheme
 	Recorder    record.EventRecorder
@@ -66,6 +68,10 @@ func (r *KeaControlAgentReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+
+	if !agent.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
 	}
 
 	logger.Info("reconciling KeaControlAgent", "name", agent.Name)
@@ -263,16 +269,18 @@ func (r *KeaControlAgentReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *KeaControlAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&keav1alpha1.KeaControlAgent{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.Service{}).
-		Owns(&corev1.ServiceAccount{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(anyOf(
+		Owns(&corev1.ServiceAccount{})
+	if !r.DisableSecretWatch {
+		b = b.Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(anyOf(
 			enqueueReferencingCRs(mgr.GetClient(), listCtrlAgentSecretRefs),
-			enqueueControllingCR("KeaControlAgent")))).
-		Complete(r)
+			enqueueControllingCR("KeaControlAgent"))))
+	}
+	return b.Complete(r)
 }
 
 const (
@@ -316,6 +324,8 @@ func (r *KeaControlAgentReconciler) stopIfCannotRun(ctx context.Context, agent *
 	return true, r.Status().Update(ctx, agent)
 }
 
+const agentRemovedMessage = "Kea 3.2 and later have no Control Agent; remove controlAgent and configure the daemon control-socket instead"
+
 // ctrlAgentSpecProblem returns a ConfigurationValid reason and message when
 // the spec cannot run: no image (ISC publishes none, so there is no default),
 // or a control socket that is not UNIX (the Control Agent reaches daemons
@@ -324,6 +334,9 @@ func ctrlAgentSpecProblem(spec *keav1alpha1.KeaControlAgentSpec) (reason, messag
 	if spec.Container.Image == "" {
 		return reasonImageRequired, "spec.container.image is required: ISC publishes no Kea Control Agent image, " +
 			"so the operator has no default; set an image you maintain or migrate (see docs/control-agent.md)"
+	}
+	if health.Kea32OrLater(spec.Container.Image) {
+		return reasonControlAgentDeprecated, agentRemovedMessage
 	}
 	if s := spec.ControlSockets; s != nil {
 		for i, cs := range []*keav1alpha1.ControlSocket{s.Dhcp4, s.Dhcp6, s.D2} {

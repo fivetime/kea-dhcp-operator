@@ -70,6 +70,13 @@ func (r *Dhcp6ConfigRenderer) renderJSONInternal(serverNameOverride string) ([]b
 	setIfNotEmpty(icm, "dhcp-socket-type", ic.DHCPSocketType)
 	setIfNotEmpty(icm, "outbound-interface", ic.OutboundInterface)
 	setIfNotNil(icm, "re-detect", ic.ReDetect)
+	// A newly attached interface can still be completing IPv6 DAD when
+	// the HA heartbeat starts. Never silently lose the DHCP listener.
+	if serverNameOverride != "" && s.HighAvailability != nil {
+		icm["service-sockets-require-all"] = true
+		icm["service-sockets-max-retries"] = 15
+		icm["service-sockets-retry-wait-time"] = 1000
+	}
 	setIfNotNil(icm, "service-sockets-require-all", ic.ServiceSocketsRequireAll)
 	setIfNotNil(icm, "service-sockets-max-retries", ic.ServiceSocketsMaxRetries)
 	setIfNotNil(icm, "service-sockets-retry-wait-time", ic.ServiceSocketsRetryWaitTime)
@@ -157,7 +164,7 @@ func (r *Dhcp6ConfigRenderer) renderJSONInternal(serverNameOverride string) ([]b
 
 	// Render the control sockets. Unix sockets don't conflict with the HA
 	// http-dedicated-listener and are needed for stork-agent monitoring.
-	if err := renderControlSockets(dhcp6, s.ControlSocket, health.PortDhcp6, r.OmitProbeSocket); err != nil {
+	if err := renderControlSockets(dhcp6, s.ControlSocket, health.PortDhcp6, r.OmitProbeSocket, s.Container.Image); err != nil {
 		return nil, err
 	}
 

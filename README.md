@@ -2,6 +2,18 @@
 
 A Kubernetes/OpenShift operator for managing [ISC Kea DHCP](https://www.isc.org/kea/) server deployments. It converts declarative Custom Resources into Kea JSON configuration, deploys them as ConfigMaps, and orchestrates Kea daemon pods.
 
+## Fork maintenance policy
+
+This downstream fork is feature-frozen. Prefer upstream fixes. Carry only
+changes required by a reproduced deployment issue, with a regression test
+and an upstream reference when available. Before rebasing, check whether
+upstream already covers each local change. Remove redundant patches after
+the corresponding tests pass. Do not automatically deploy upstream main.
+
+See the [fork release notes](CHANGELOG.md) for the tested image, validation
+scope and upgrade constraints. The Quick Start below describes upstream
+OLM packaging, **not** this fork's image or namespace restrictions.
+
 ## Features
 
 - **DHCPv4** and **DHCPv6** servers with full subnet, pool, reservation, and option support

@@ -1,5 +1,27 @@
 # Kea Control Agent: deprecation and migration
 
+## Kea 3.2.1 daemon probes
+
+For DHCPv4, DHCPv6 and DDNS, use an explicit version tag. A tag followed
+by a digest is supported; a bare digest or floating tag does not identify
+the Kea version. The default images remain unchanged. Do not configure a
+Control Agent with Kea 3.2.
+
+For Kea tags 3.2 and later the operator uses an authenticated loopback
+socket. Remove any additional plain HTTP control socket before upgrading;
+it is rejected, not silently exposed. The credential is generated on each
+container start in /var/run/kea/probe.auth. Trust all containers sharing
+this directory as administrators. The probe requires BusyBox sh, nc,
+head and base64. No credential is embedded in the Pod spec.
+
+Only the official docker.cloudsmith.io/isc/docker 3.2.1 images get
+runAsGroup 101 to execute their mode 0754 daemon binaries. Custom images
+and mirrors must provide an executable daemon with the configured security
+context. Verify startup on a disposable instance before changing a live
+workload. These checks do not migrate leases or configure external access.
+
+## Legacy installations
+
 `KeaControlAgent` (and `KeaServer.spec.controlAgent`) is **deprecated**. ISC
 deprecated the Kea Control Agent (`kea-ctrl-agent`) in Kea 3.0 and removed it
 in Kea 3.2. Since Kea 3.0, each daemon (`kea-dhcp4`, `kea-dhcp6`,
@@ -112,10 +134,10 @@ API clients change in two ways:
 |------|-------------------------|
 | **HA peer traffic** | Doesn't use the Control Agent. The HA hook runs its own dedicated HTTP listener on each daemon, and peers connect to each other through the StatefulSet's headless Service. |
 | **Stork** | Doesn't use the Control Agent. The `stork-agent` sidecar runs inside each daemon pod. The e2e Stork test passes with no Control Agent deployed. |
-| **Probes** | The operator defines no probes on Kea daemon containers, so nothing to migrate. |
+| **Probes** | Daemon probes use a separate loopback socket, not the Control Agent. |
 | **HTTP control socket on an HA server** | Set `high-availability.http-listener-port` to a port other than the control socket's. Checked with two `kea-dhcp4` 3.0.2 peers in containers: control socket on `0.0.0.0:8001`, HA listener on `8100`; both reach `load-balancing`, and the control socket answers from the other container. Not yet checked on a cluster through the operator's Services. Without the field, the control socket shares the HA port and must stay on loopback (pod-local clients only); on a wildcard or the pod's address the operator reports `ConfigurationValid=False`, because `kea-dhcp4` would fail with `Address in use`. |
 | **Service for the control port** | For `KeaDhcp4Server` and `KeaDhcp6Server` with an HTTP control socket, the operator creates a ClusterIP Service `<name>-dhcp4` / `<name>-dhcp6` on `socket-port`, reachable from every namespace unless a NetworkPolicy says otherwise. For `KeaDhcpDdns` it creates none; add your own if clients outside the pod need the endpoint. |
-| **Authentication and TLS** | Kea 3.0 supports both on daemon HTTP control sockets, but the CRDs don't expose those fields yet. An HTTP control socket accepts every Kea command, including configuration changes, so until they do: bind to `127.0.0.1` (the Service then reaches nothing, and only processes in the pod, such as the Stork agent, can connect), or restrict the Service's port to your API clients with a NetworkPolicy. [HTTP control socket and its Service](crds.md#http-control-socket-and-its-service) has an example that keeps HA and Stork traffic working, and the checks to run: an allowed request answered, another denied. |
+| **Authentication and TLS** | Use [mutual HTTPS](#optional-native-management-socket) for daemon management. Plain HTTP grants access to all commands; keep it on loopback. |
 | **Your API clients** | Point them at the daemon endpoints (see above) and test every command they send. |
 
 ## Keeping the Control Agent for now
@@ -150,3 +172,37 @@ This is the recipe for the repository's parser-test fixture
 publish, scan or support an image built from it. The parser test only shows
 that Kea accepts the operator's rendered configuration. It isn't evidence
 that a deployed Control Agent works.
+
+## Optional native management socket
+
+Update the CRDs in config/crd/bases before applying this spec fragment.
+Use a dedicated same-namespace TLS Secret containing tls.crt, tls.key and
+ca.crt. The CA must only issue certificates for trusted administrators.
+Kea requires a client certificate; this is not a read-only API.
+
+```yaml
+control-socket:
+  socket-type: https
+  socket-address: 127.0.0.1
+  socket-port: 9443
+  tlsSecretName: kea-management
+```
+
+No HTTPS Service is created. Use a separate Secret for [HA mutual TLS](ha.md#ha-mutual-tls). Use a
+versioned Secret name for rotation and verify rollout before retiring the
+previous certificate. Stork exporter tests use the built-in status socket,
+not this additional listener. The management socket alone does not encrypt the dedicated HA
+listener. On HA servers, explicitly configure a different
+`high-availability.http-listener-port`. Never expose a probe port.
+
+Run the isolated tests with Podman, OpenSSL, curl and nsenter (requires
+permission to enter the container network namespace):
+
+```sh
+KEA_MANAGEMENT_CHECK=1 KEA_TEST_VERSION=3.2.1 \
+  go test ./internal/controller -run '^TestManagement' -count=1
+```
+
+Repeat with 3.0.5. The lab checks DHCPv4 and DHCPv6 with and without a
+client certificate, and separately checks Stork metrics without the
+optional HTTPS socket. It does not test Kubernetes Service routing.

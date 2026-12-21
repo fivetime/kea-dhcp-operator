@@ -91,8 +91,8 @@ next retry sends the event again.
 With `control-socket.socket-type: http`, the operator creates a ClusterIP
 Service `<name>-dhcp4` on `socket-port` (`<name>-dhcp6` for
 `KeaDhcp6Server`). The socket accepts every Kea command, including
-configuration changes, and the CRDs don't expose its authentication or TLS
-yet. Keep it on loopback (the default `socket-address`, `127.0.0.1`) unless
+configuration changes. For client certificates use the separate
+[HTTPS socket](control-agent.md#optional-native-management-socket) instead. Keep it on loopback (the default `socket-address`, `127.0.0.1`) unless
 clients outside the pod need it. If they do, listen on `0.0.0.0` and allow
 only those clients with a NetworkPolicy.
 
@@ -187,9 +187,9 @@ With memfile leases (no `lease-database`, or `type: memfile`), Kea keeps its lea
 
 | `leaseStorage.type` | Volume | Applies to |
 |---------------------|--------|------------|
-| `Ephemeral` (default) | `emptyDir`, removed with the pod: leases are lost when a pod is replaced | Any server |
+| `Ephemeral` (default) | `emptyDir`, removed with the pod: leases are lost when a pod is replaced | Except managed DHCPv6 pairs |
 | `ExistingClaim` | The PersistentVolumeClaim named in `claimName`, which you create and own; the operator never modifies or deletes it | Standalone servers with one replica (also KeaDhcp6Server) |
-| `ClaimTemplate` | One claim per HA peer (`kea-leases-<cr>-dhcp4-<ordinal>`), sized by `size` (default `1Gi`) with `storageClassName` (default: the cluster default); the claims are retained when the CR is deleted or scaled down | HA KeaDhcp4Server |
+| `ClaimTemplate` | One claim per HA peer (`kea-leases-<cr>-dhcp4-<ordinal>`), sized by `size` (default `1Gi`) with `storageClassName` (default: the cluster default); the claims are retained when the CR is deleted or scaled down | HA KeaDhcp4Server or managed KeaDhcp6Server pair (`dhcp6` instead of `dhcp4`) |
 
 ```yaml
 spec:
@@ -257,6 +257,19 @@ Manages a **Kea DHCPv6 server** (`kea-dhcp6` daemon).
 ### What It Does
 
 Same as KeaDhcp4Server but for IPv6. Renders `kea-dhcp6.conf`.
+
+For a new managed DHCPv6 pair, set `replicas: 2`, `high-availability.mode: hot-standby`
+and `leaseStorage.type: ClaimTemplate`. List exactly two peers with distinct
+names, primary first and standby second. Each StatefulSet ordinal gets its own
+configuration, memfile leases and server DUID under `/var/lib/kea`. Use a
+required pod anti-affinity rule for separate hosts. Readiness also checks
+for a bound UDP6 socket on port 547 in the pod network namespace.
+
+Do not scale a running Deployment into a pair. Switching workload kinds,
+changing the claim template or changing the peer names by ordinal requires
+a maintenance migration. The controller reports `MigrationRequired` before
+publishing the new configuration. Retained PVCs can outlive the StatefulSet:
+verify each volume's identity before reusing a resource name.
 
 ### Key Differences from DHCPv4
 
@@ -441,9 +454,44 @@ Each section is optional. Only specified components are deployed.
 
 ---
 
+## PostgreSQL lease databases for managed pairs
+
+The operator does not create databases, schemas, grants or credential Secrets.
+Provision these first. For two HA peers named `east` and `west`, this spec
+fragment selects `leases_east` and `leases_west` on one PostgreSQL endpoint:
+
+```yaml
+lease-database:
+  type: postgresql
+  host: postgres.example.org
+  name: "leases_{peer}"
+  credentialsSecretRef:
+    name: "kea-{peer}"
+```
+
+Use the exact HA peer names, not their ordinal numbers. Expanded Secret names
+must be valid Kubernetes names. Keep database names within 63 bytes.
+Each Secret needs `username` and `password`. Keep peer names stable:
+renaming a peer changes the database or Secret selected; no data is migrated.
+
+| Database name | Secret name | Lease updates and synchronization |
+|---|---|---|
+| Fixed | Fixed or containing `{peer}` | Set both `send-lease-updates` and `sync-leases` to false under `high-availability` |
+| Contains `{peer}` | Fixed or containing `{peer}` | Leave both enabled (default) |
+
+Template expansion is for managed two-peer DHCPv4 or DHCPv6 pairs only.
+Template use and managed DHCPv6 PostgreSQL require a credential Secret and
+enforce these synchronization rules. Existing DHCPv4 pairs with literal names
+keep their previous behavior; review their synchronization settings manually.
+Managed DHCPv6 still requires `leaseStorage.type: ClaimTemplate` for the DUID.
+
+Each running daemon receives its selected configuration. The StatefulSet init
+container mounts both rendered configurations to select one by ordinal.
+Do not treat separate accounts as a security boundary between pods.
+
 ## High Availability
 
-HA is configured via the `high-availability` field on KeaDhcp4Server (DHCPv6 HA is not yet supported). When set, the operator automatically:
+HA is configured via the `high-availability` field on KeaDhcp4Server (for DHCPv6 see [KeaDhcp6Server](#keadhcp6server-kd6)). When set, the operator automatically:
 
 1. Injects `libdhcp_lease_cmds.so` (required for lease synchronization)
 2. Injects `libdhcp_ha.so` with the HA configuration

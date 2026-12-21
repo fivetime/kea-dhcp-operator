@@ -1,0 +1,43 @@
+name: Build scoped operator
+on:
+  push:
+    branches: [test/dual-mtls]
+    tags: ['v*.*.*-fivetime.*']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    if: github.repository == 'fivetime/kea-dhcp-operator'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        if: github.ref_type == 'branch'
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/fivetime/kea-dhcp-operator:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/fivetime/kea-dhcp-operator
+      - name: Promote the verified image without rebuilding
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r commit digest < hack/verified-image.txt
+          [[ "$commit" =~ ^[0-9a-f]{40}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          git merge-base --is-ancestor "$commit" HEAD
+          git merge-base --is-ancestor HEAD origin/main
+          git diff --exit-code "$commit" HEAD -- Dockerfile .dockerignore go.mod go.sum api cmd internal ':(exclude)**/*_test.go'
+          image="ghcr.io/$GITHUB_REPOSITORY"
+          docker buildx imagetools create --prefer-index=false -t "$image:$GITHUB_REF_NAME" "$image@$digest"
+          actual=$(docker buildx imagetools inspect "$image:$GITHUB_REF_NAME" --raw | sha256sum | cut -d' ' -f1)
+          test "sha256:$actual" = "$digest"

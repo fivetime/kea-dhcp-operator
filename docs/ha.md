@@ -2,6 +2,80 @@
 
 This guide walks through deploying a Kea DHCPv4 server in **High Availability (HA) load-balancing mode** on OpenShift, including an optional MySQL backend using the Percona XtraDB Cluster Operator.
 
+## IPv4 address announcement
+
+When a DHCPv4 StatefulSet assigns a static address on a secondary interface,
+a replacement pod can retain its IP but change its MAC. To refresh peer ARP
+caches, set `spec.placement.podAnnotations["kea.openshift.io/announce-nad-address"]`
+to the string `"true"`. This is disabled by default. It requires arping in the
+daemon image and sends one unsolicited ARP only after successful assignment.
+Failure is logged and does not block startup. Verify the relay's neighbor table
+and the first renewal after replacement. This does not apply to DHCPv6.
+
+## HA mutual TLS
+
+**Upgrade warning:** older builds mounted an HA Secret but did not render the
+TLS settings into the HA hook. Audit existing `high-availability.tls` blocks
+before upgrading. Do not rely on a mixed HTTP/HTTPS rolling update. Coordinate
+both peers in a maintenance window and verify their states before resuming
+traffic. Omitting HA TLS preserves the HTTP default for generated URLs.
+
+Merge this fragment into an existing two-peer DHCPv4 or DHCPv6 spec:
+
+```yaml
+control-socket:
+  socket-type: https
+  socket-address: 127.0.0.1
+  socket-port: 9443
+  tlsSecretName: kea-management
+high-availability:
+  http-listener-port: 8000
+  tls:
+    secretRef:
+      name: kea-peers
+    certRequired: true
+```
+
+Both Secrets must contain `tls.crt`, `tls.key` and `ca.crt`. Use separate
+issuing CAs. Management mounts at `/etc/kea/tls`, HA at `/etc/kea/ha-tls`,
+both read-only. The HA certificate is shared across the pair and must support
+both client and server use. Include both peer names or addresses in its SANs.
+Use a dedicated peer CA; do not grant administrative clients access to it.
+
+With HA TLS, omitted peer URLs use HTTPS; explicit URLs must use HTTPS and
+the listener port. The operator rejects disabled client verification or the
+same Secret name for both listeners. Change Secret names to trigger rotation.
+Verify both peers via `status-get` and check HA synchronization logs for HTTPS.
+For an isolated Podman test, run the [management lab](control-agent.md#optional-native-management-socket)
+with `-run '^TestDualTLSLab$'` instead.
+
+### Isolated dual-stack recovery lab
+
+Use a Linux test host with rootful Podman, IPv6, Go, Git, OpenSSL, curl and
+nsenter. Prepare a local ISC Kea clone with release tags and a directory
+containing the Scapy package (tested with 2.6.1). The relay runs inside an
+internal dual-stack Podman bridge, without host port mappings. Do not attach
+it to a LAN. Only temporary test containers are stopped or restarted.
+
+```sh
+KEA_CONFIG_CHECK=1 KEA_TEST_VERSION=3.2.1 \
+KEA_PG_SOURCE=/absolute/path/to/kea \
+KEA_SCAPY_PATH=/absolute/path/to/scapy-parent \
+go test ./internal/controller -count=1 -v \
+  -run '^TestPeerPostgres$/^(shared|independent)$'
+```
+
+Repeat with 3.0.5. Set `KEA_PG_IMAGE` and `KEA_RELAY_IMAGE` for mirrors of
+PostgreSQL 18 Alpine and Python 3.12 Alpine. Check that both modes log
+`initial`, `takeover`, `restored` and `db-recovered`: omitting the Scapy
+path skips the relay and fault injection. The lab uses separate CAs for
+management and HA, not TLS for PostgreSQL. It checks status over management
+mTLS, stops both primary daemons, verifies existing leases and new allocation
+on standby, starts the primaries, then restarts PostgreSQL and checks four
+reconnected clients, active lease rows and renewals. Independent databases
+share a single test PostgreSQL instance. Relay timings exclude HA convergence;
+this is not a measurement of service downtime or Kubernetes rescheduling.
+
 ## Table of Contents
 
 - [Architecture Overview](#architecture-overview)

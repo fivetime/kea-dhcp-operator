@@ -18,6 +18,7 @@ package kea
 
 import (
 	"encoding/json"
+	"fmt"
 
 	keav1alpha1 "github.com/openshift/ocp-kea-dhcp/api/v1alpha1"
 )
@@ -55,6 +56,11 @@ func (r *CtrlAgentConfigRenderer) RenderJSON() ([]byte, error) {
 
 	// Control sockets
 	if s.ControlSockets != nil {
+		for _, socket := range []*keav1alpha1.ControlSocket{s.ControlSockets.Dhcp4, s.ControlSockets.Dhcp6, s.ControlSockets.D2} {
+			if socket != nil && (socket.SocketType == keav1alpha1.SocketTypeHTTPS || socket.TLSSecretName != "") {
+				return nil, fmt.Errorf("control agent backend sockets do not support management TLS")
+			}
+		}
 		sockets := map[string]interface{}{}
 		if s.ControlSockets.Dhcp4 != nil {
 			sockets["dhcp4"] = renderControlSocket(s.ControlSockets.Dhcp4)

@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/openshift/ocp-kea-dhcp/internal/health"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -27,6 +29,7 @@ import (
 )
 
 const (
+	AnnounceNADAddress = "kea.openshift.io/announce-nad-address"
 	// ActiveConfigVolumeName is the emptyDir volume where the init container
 	// places the selected per-ordinal configuration file.
 	ActiveConfigVolumeName = "kea-active-config"
@@ -54,6 +57,7 @@ type StatefulSetParams struct {
 	Tolerations        []corev1.Toleration
 	Affinity           *corev1.Affinity
 	TLSSecretName      string
+	HATLSSecretName    string
 	ServiceAccountName string
 	ConfigHash         string
 	ImagePullSecrets   []corev1.LocalObjectReference
@@ -203,22 +207,7 @@ func BuildStatefulSet(p StatefulSetParams) *appsv1.StatefulSet {
 		},
 	}
 
-	// Optional TLS secret volume.
-	if p.TLSSecretName != "" {
-		volumes = append(volumes, corev1.Volume{
-			Name: TLSVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: p.TLSSecretName,
-				},
-			},
-		})
-		mainVolumeMounts = append(mainVolumeMounts, corev1.VolumeMount{
-			Name:      TLSVolumeName,
-			MountPath: TLSMountPath,
-			ReadOnly:  true,
-		})
-	}
+	volumes, mainVolumeMounts = appendTLSVolumes(volumes, mainVolumeMounts, p.TLSSecretName, p.HATLSSecretName)
 
 	// Security context for the main container.
 	addCaps := []corev1.Capability{
@@ -316,6 +305,13 @@ fi`, configHostname, stsName, configHostname, configDst, configHostname,
 	mainCmd := []string{p.Command, "-c", ConfigMountPath + "/" + p.ConfigFileName}
 	if p.NADInterface != "" && p.NADSubnet != "" &&
 		ValidateNADShellInputs(p.NADInterface, p.NADSubnet, p.Command) == nil {
+		// A replacement pod retains its IPv4 address but gets a new MAC.
+		announce := func(address string) string {
+			if p.Component != ComponentDhcp4 || p.PodAnnotations[AnnounceNADAddress] != "true" {
+				return "|| true"
+			}
+			return `&& arping -q -U -c 1 -w 1 -I ` + p.NADInterface + ` "` + address + `" || echo 'NAD address announcement failed' >&2`
+		}
 		if len(p.PeerAddresses) > 0 {
 			// Use static peer addresses specified in the CR.
 			// Build a case statement mapping ordinal to address.
@@ -334,10 +330,10 @@ fi`, configHostname, stsName, configHostname, configDst, configHostname,
 $base
 EOF
 ip_last=$((d + ordinal + 2)); ip_addr="${a}.${b}.${c}.${ip_last}/${prefix}" ;; esac; `+
-					`ip addr add $ip_addr dev %s 2>/dev/null || true; `+
+					`ip addr add $ip_addr dev %s 2>/dev/null %s; `+
 					`echo "Assigned $ip_addr to %s"; `+
 					`exec %s -c %s/%s`,
-				p.NADSubnet, p.NADInterface, p.NADInterface,
+				p.NADSubnet, p.NADInterface, announce("${ip_addr%%/*}"), p.NADInterface,
 				p.Command, ConfigMountPath, p.ConfigFileName,
 			)
 			mainCmd = []string{"sh", "-c", caseScript}
@@ -351,10 +347,10 @@ ip_last=$((d + ordinal + 2)); ip_addr="${a}.${b}.${c}.${ip_last}/${prefix}" ;; e
 $base
 EOF
 ip_last=$((d + ordinal + 2)); `+
-					`ip addr add ${a}.${b}.${c}.${ip_last}/${prefix} dev %s 2>/dev/null || true; `+
+					`ip addr add ${a}.${b}.${c}.${ip_last}/${prefix} dev %s 2>/dev/null %s; `+
 					`echo "Assigned ${a}.${b}.${c}.${ip_last}/${prefix} to %s"; `+
 					`exec %s -c %s/%s`,
-				p.NADSubnet, p.NADSubnet, p.NADInterface, p.NADInterface,
+				p.NADSubnet, p.NADSubnet, p.NADInterface, announce("${a}.${b}.${c}.${ip_last}"), p.NADInterface,
 				p.Command, ConfigMountPath, p.ConfigFileName,
 			)}
 		}
@@ -372,6 +368,10 @@ ip_last=$((d + ordinal + 2)); `+
 		SecurityContext: securityContext,
 	}
 	withKeaProbes(&mainContainer, p.Component)
+	if p.Component == ComponentDhcp6 {
+		probe := mainContainer.ReadinessProbe.Exec
+		probe.Command = health.RequireDHCP6Socket(probe.Command)
+	}
 
 	containers := []corev1.Container{mainContainer}
 
@@ -411,6 +411,11 @@ ip_last=$((d + ordinal + 2)); `+
 		// but always set the HA pod anti-affinity.
 		haAntiAffinity.NodeAffinity = p.Affinity.NodeAffinity
 		haAntiAffinity.PodAffinity = p.Affinity.PodAffinity
+		if user := p.Affinity.PodAntiAffinity; user != nil {
+			anti := haAntiAffinity.PodAntiAffinity
+			anti.RequiredDuringSchedulingIgnoredDuringExecution = user.RequiredDuringSchedulingIgnoredDuringExecution
+			anti.PreferredDuringSchedulingIgnoredDuringExecution = append(anti.PreferredDuringSchedulingIgnoredDuringExecution, user.PreferredDuringSchedulingIgnoredDuringExecution...)
+		}
 	}
 	p.Affinity = haAntiAffinity
 

@@ -357,6 +357,12 @@ func renderControlSocket(cs *keav1alpha1.ControlSocket) map[string]interface{} {
 	setIfNotEmpty(csm, "socket-name", cs.SocketName)
 	setIfNotNil(csm, "socket-port", cs.SocketPort)
 	setIfNotEmpty(csm, "socket-address", cs.SocketAddress)
+	if cs.SocketType == keav1alpha1.SocketTypeHTTPS {
+		csm["trust-anchor"] = "/etc/kea/tls/ca.crt"
+		csm["cert-file"] = "/etc/kea/tls/tls.crt"
+		csm["key-file"] = "/etc/kea/tls/tls.key"
+		csm["cert-required"] = true
+	}
 	return csm
 }
 
