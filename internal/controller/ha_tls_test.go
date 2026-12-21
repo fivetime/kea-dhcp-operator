@@ -87,7 +87,7 @@ func checkDualTLS(t *testing.T, id, dir string) {
 		t.Fatal("Kea exited before TLS check")
 	}
 	query := func(cert string) ([]byte, error) {
-		return exec.Command("nsenter", "-t", pid, "-n", "curl", "--noproxy", "*", "-fsS", "--max-time", "3", "--cacert", dir+"/tls/ca.crt", "--cert", dir+cert+"/client.crt", "--key", dir+cert+"/client.key", "-H", "Content-Type: application/json", "-d", `{"command":"status-get"}`, "https://127.0.0.1:9443/").CombinedOutput()
+		return queryManagement(pid, dir, cert)
 	}
 	deadline := time.Now().Add(35 * time.Second)
 	for {
@@ -161,4 +161,8 @@ func TestHATLSWorkload(t *testing.T) {
 	ha.TLS.SecretRef.Name = "other-ha-secret"
 	ha.Peers[0].URL = "http://192.0.2.1:8000/"
 	reject()
+}
+
+func queryManagement(pid, dir, cert string) ([]byte, error) {
+	return exec.Command("nsenter", "-t", pid, "-n", "curl", "--noproxy", "*", "-fsS", "--max-time", "3", "--cacert", dir+"/tls/ca.crt", "--cert", dir+cert+"/client.crt", "--key", dir+cert+"/client.key", "-H", "Content-Type: application/json", "-d", `{"command":"status-get"}`, "https://127.0.0.1:9443/").CombinedOutput()
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	api "github.com/openshift/ocp-kea-dhcp/api/v1alpha1"
+	"github.com/openshift/ocp-kea-dhcp/internal/health"
 	"github.com/openshift/ocp-kea-dhcp/internal/kea"
 	core "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +17,7 @@ import (
 )
 
 const (
+	pgSharedPeerSecret  = "shared-per-peer-secret"
 	pgShared            = "shared"
 	pgIndependentCommon = "independent-common-secret"
 )
@@ -84,6 +86,19 @@ func TestPeerPostgres(t *testing.T) {
 	v4.Spec.LeaseDatabase = db
 	v4.Spec.InterfacesConfig.Interfaces = []string{testIfaceEth0}
 	ha := s.Spec.HighAvailability
+	if lab != nil && lab.relay != "" {
+		enableLabTLS(ha, v4, s)
+		delay, timeout, zero, tries := int32(1000), int32(3000), int32(0), int32(30)
+		ha.HeartbeatDelay = &delay
+		ha.MaxResponseDelay = &timeout
+		ha.MaxUnackedClients = &zero
+		db.MaxReconnectTries = &tries
+		db.ReconnectWaitTime = &delay
+		db.OnFail = "stop-retry-exit"
+		v4.Spec.InterfacesConfig.DHCPSocketType = "udp"
+		v4.Spec.Subnet4 = []api.Subnet4{{ID: 1, Subnet: lab.prefix + "0/24", Pools: []api.Pool4{{Pool: lab.prefix + "100 - " + lab.prefix + "150"}}}}
+		s.Spec.Subnet6[0].Pools = []api.Pool6{{Pool: "2001:db8:1::100 - 2001:db8:1::150"}}
+	}
 	off := false
 	ha.SyncLeases = &off
 	if _, _, err := planDhcp6HA(r, s); err == nil {
@@ -98,7 +113,7 @@ func TestPeerPostgres(t *testing.T) {
 	if _, _, err := planDhcp6HA(r, s); err == nil {
 		t.Fatal("accepted partial replication settings")
 	}
-	for _, mode := range []string{pgShared, "shared-per-peer-secret", "independent", pgIndependentCommon} {
+	for _, mode := range []string{pgShared, pgSharedPeerSecret, "independent", pgIndependentCommon} {
 		ha.SyncLeases = &off
 		db.CredentialsSecretRef.Name = "db-s1"
 		if mode != pgShared && mode != pgIndependentCommon {
@@ -114,6 +129,9 @@ func TestPeerPostgres(t *testing.T) {
 				group.Run("dhcp"+family, func(t *testing.T) {
 					checkPostgresFamily(t, group, c, v4, s, mode, family, network, lab)
 				})
+			}
+			if lab != nil && lab.relay != "" && !group.Failed() {
+				lab.exercise(group, mode)
 			}
 		})
 	}
@@ -203,4 +221,15 @@ func checkPostgresFamily(t, group *testing.T, c client.Client, v4 *api.KeaDhcp4S
 			}
 		}
 	}
+}
+
+func enableLabTLS(ha *api.HAConfig, v4 *api.KeaDhcp4Server, v6 *api.KeaDhcp6Server) {
+	admin, peer := int32(9443), int32(8000)
+	ha.HTTPListenerPort = &peer
+	ha.TLS = &api.TLSConfig{SecretRef: core.LocalObjectReference{Name: testPeerSecret}}
+	for i := range ha.Peers {
+		ha.Peers[i].URL = strings.Replace(ha.Peers[i].URL, "http://", "https://", 1)
+	}
+	v4.Spec.ControlSocket = &api.ControlSocket{SocketType: api.SocketTypeHTTPS, SocketAddress: health.Address, SocketPort: &admin, TLSSecretName: testAdminSecret}
+	v6.Spec.ControlSocket = v4.Spec.ControlSocket
 }

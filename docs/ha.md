@@ -39,6 +39,33 @@ Verify both peers via `status-get` and check HA synchronization logs for HTTPS.
 For an isolated Podman test, run the [management lab](control-agent.md#optional-native-management-socket)
 with `-run '^TestDualTLSLab$'` instead.
 
+### Isolated dual-stack recovery lab
+
+Use a Linux test host with rootful Podman, IPv6, Go, Git, OpenSSL, curl and
+nsenter. Prepare a local ISC Kea clone with release tags and a directory
+containing the Scapy package (tested with 2.6.1). The relay runs inside an
+internal dual-stack Podman bridge, without host port mappings. Do not attach
+it to a LAN. Only temporary test containers are stopped or restarted.
+
+```sh
+KEA_CONFIG_CHECK=1 KEA_TEST_VERSION=3.2.1 \
+KEA_PG_SOURCE=/absolute/path/to/kea \
+KEA_SCAPY_PATH=/absolute/path/to/scapy-parent \
+go test ./internal/controller -count=1 -v \
+  -run '^TestPeerPostgres$/^(shared|independent)$'
+```
+
+Repeat with 3.0.5. Set `KEA_PG_IMAGE` and `KEA_RELAY_IMAGE` for mirrors of
+PostgreSQL 18 Alpine and Python 3.12 Alpine. Check that both modes log
+`initial`, `takeover`, `restored` and `db-recovered`: omitting the Scapy
+path skips the relay and fault injection. The lab uses separate CAs for
+management and HA, not TLS for PostgreSQL. It checks status over management
+mTLS, stops both primary daemons, verifies existing leases and new allocation
+on standby, starts the primaries, then restarts PostgreSQL and checks four
+reconnected clients, active lease rows and renewals. Independent databases
+share a single test PostgreSQL instance. Relay timings exclude HA convergence;
+this is not a measurement of service downtime or Kubernetes rescheduling.
+
 ## Table of Contents
 
 - [Architecture Overview](#architecture-overview)
